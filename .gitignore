@@ -1,0 +1,34 @@
+# Build output and bytecode
+build/
+dist/
+*.egg-info/
+__pycache__/
+*.py[cod]
+
+# Virtual environments
+.venv/
+venv/
+
+# A local file that must never be committed.
+lexq-manifest.json
+
+# Environment files. .env.example stays tracked.
+.env
+.env.*
+!.env.example
+
+# IDE / editors
+.idea/
+*.iml
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Local notes and settings
+CLAUDE.local.md
+.claude/settings.local.json
