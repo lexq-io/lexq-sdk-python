@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  spec:
+    name: Specification copy
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      # No token left on disk: nothing in this job pushes.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # 3.11 is the lowest supported Python version, as README.md says.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - run: python scripts/check_spec.py
+
+  # The check for the main branch's ruleset to require. It passes only when every job
+  # in needs passed, so jobs can be added to needs without editing the ruleset.
+  tests-passed:
+    name: Tests passed
+    needs: [spec]
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - run: test "$FAILED" = false
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
