@@ -1,4 +1,5 @@
-# Actions are pinned to commit SHAs, so none of them changes on its own. Dependabot
+# Actions are pinned to commit SHAs, and the packages in requirements/build.txt and
+# pyproject.toml to exact versions, so none of them changes on its own. Dependabot
 # proposes new versions as pull requests.
 version: 2
 updates:
@@ -15,4 +16,16 @@ updates:
     # Minor and patch updates share one pull request; each major update opens its own.
     groups:
       actions:
+        update-types: [minor, patch]
+
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+    groups:
+      build:
         update-types: [minor, patch]
