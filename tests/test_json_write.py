@@ -1,5 +1,6 @@
 """The request body lexq._json.write_body writes, and the values it refuses."""
 
+import _pydecimal
 import decimal
 import json
 import sys
@@ -89,6 +90,158 @@ class WriteBodyTest(unittest.TestCase):
         with decimal.localcontext() as context:
             context.capitals = 0
             self.assertEqual(body({"n": Decimal("0.0000001"), "m": Decimal("1E+400")}), '{"facts":{"n":1E-7,"m":1E+400}}')
+
+    def test_writes_a_decimal_as_str_writes_it(self) -> None:
+        # Every place the point and the exponent can take, against str() in a decimal context
+        # whose capitals is 1. The text the client makes with the pure-Python decimal is checked
+        # here too, so that it is checked against the C implementation where there is one.
+        context = decimal.Context(capitals=1)
+        for sign in (0, 1):
+            for digits in ((0,), (5,), (1, 2), (1, 0, 0), (1, 2, 3, 4, 5, 6, 7, 8, 9)):
+                for exponent in [*range(-12, 8), decimal.MAX_EMAX - len(digits) + 1, decimal.MIN_ETINY]:
+                    value = Decimal((sign, digits, exponent))
+                    text = context.to_sci_string(value)
+                    with self.subTest(value=value):
+                        self.assertEqual(_json._decimal_text(sign, digits, exponent), text)
+                        self.assertEqual(body({"n": value}), '{"facts":{"n":' + text + "}}")
+
+    def test_writes_a_decimal_that_only_the_pure_python_decimal_makes(self) -> None:
+        # The C implementation refuses to make either Decimal. The client sends the first for
+        # LexQ to answer, and cannot write the adjusted exponent of the second.
+        larger, longer = (0, (1,), decimal.MAX_EMAX + 1), (0, (1,), 10**5000)
+        if decimal.Decimal is not _pydecimal.Decimal:
+            for name, parts in (("larger", larger), ("longer", longer)):
+                with self.subTest(name), self.assertRaises((decimal.InvalidOperation, OverflowError)):
+                    Decimal(parts)
+            return
+        previous = sys.get_int_max_str_digits()
+        try:
+            sys.set_int_max_str_digits(4300)
+            self.assertEqual(body({"n": Decimal(larger)}), '{"facts":{"n":1E+' + str(decimal.MAX_EMAX + 1) + "}}")
+            self.assertEqual(
+                self.refusal({"n": Decimal(longer)}),
+                "facts.n is a Decimal whose adjusted exponent has more digits than sys.get_int_max_str_digits() allows",
+            )
+        finally:
+            sys.set_int_max_str_digits(previous)
+
+    def test_writes_an_int_subclass_sign_exponent_or_zero_padded_digit_as_the_c_decimal_does(self) -> None:
+        # From a tuple, the pure-Python decimal keeps the sign and the exponent as the objects
+        # given, and stores each digit as str() writes it.
+        class Falsy(int):
+            def __bool__(self) -> bool:
+                return False
+
+        class Greater(int):
+            def __gt__(self, other: object) -> bool:
+                return True
+
+        class Padded(int):
+            def __str__(self) -> str:
+                return "0" + int.__repr__(self)
+
+        cases = [
+            ((Falsy(1), (5,), 0), "-5"),
+            ((0, (1, 2, 3, 4, 5), Greater(-3)), "12.345"),
+            ((0, (Padded(5),), 0), "5"),
+        ]
+        for parts, text in cases:
+            with self.subTest(text=text):
+                self.assertEqual(body({"n": Decimal(parts)}), '{"facts":{"n":' + text + "}}")
+
+    def test_refuses_a_decimal_that_does_not_hold_a_well_formed_number(self) -> None:
+        # In order, the pure-Python decimal keeps letters as the digits, nothing as the digits, a
+        # str as the sign, digits outside 0 to 9, 2 as the sign, an infinity as a digit, an object
+        # whose __int__ raises KeyError as a digit, the str "1" as the sign, and the float 3.0 as
+        # the exponent. The C one makes 1, 5, 5, 55, 5, 5, 5, 5, and 5.
+        class Blank(int):
+            def __str__(self) -> str:
+                return ""
+
+        class Xor(int):
+            def __xor__(self, other: object) -> Any:  # type: ignore[override]
+                return "s"
+
+            __rxor__ = __xor__
+
+        class Two(int):
+            def __xor__(self, other: object) -> Any:  # type: ignore[override]
+                return 2
+
+            __rxor__ = __xor__
+
+        class Minus(str):
+            def __str__(self) -> str:
+                return self
+
+            def __iter__(self) -> Iterator[str]:
+                return iter(["-5", "-5"])
+
+        class Amount(int):
+            def __abs__(self) -> Any:  # type: ignore[override]
+                return Minus("55")
+
+        class Endless(str):
+            def __str__(self) -> str:
+                return self
+
+            def __iter__(self) -> Iterator[Any]:  # type: ignore[override]
+                return iter([float("inf")])
+
+        class Money(int):
+            def __abs__(self) -> Any:  # type: ignore[override]
+                return Endless("5")
+
+        class Unreadable:
+            def __int__(self) -> int:
+                raise KeyError("k")
+
+        class Hidden(str):
+            def __str__(self) -> str:
+                return self
+
+            def __iter__(self) -> Iterator[Any]:  # type: ignore[override]
+                return iter([Unreadable()])
+
+        class Secret(int):
+            def __abs__(self) -> Any:  # type: ignore[override]
+                return Hidden("5")
+
+        class One(int):
+            def __xor__(self, other: object) -> Any:  # type: ignore[override]
+                return "1"
+
+            __rxor__ = __xor__
+
+        class Three(int):
+            def __add__(self, other: object) -> Any:  # type: ignore[override]
+                return 3.0
+
+            __radd__ = __add__
+
+        values = [
+            Decimal((0, (True,), 0)),
+            Decimal((0, (Blank(5),), 0)),
+            Decimal((Xor(0), (5,), 0)) * 1,
+            Decimal(Amount(55)),
+            Decimal((Two(0), (5,), 0)) * 1,
+            Decimal(Money(5)),
+            Decimal(Secret(5)),
+            Decimal((One(0), (5,), 0)) * 1,
+            Decimal((0, (5,), Three(0))) * 1,
+        ]
+        if decimal.Decimal is not _pydecimal.Decimal:
+            self.assertEqual(
+                body(dict(zip("abcdefghi", values))),
+                '{"facts":{"a":1,"b":5,"c":5,"d":55,"e":5,"f":5,"g":5,"h":5,"i":5}}',
+            )
+            return
+        for index, value in enumerate(values):
+            with self.subTest(index=index):
+                with self.assertRaises(_json.UnsendableValueError) as caught:
+                    _json.write_body({"n": value})
+                self.assertEqual(str(caught.exception), "facts.n is a Decimal that does not hold a well-formed number")
+                self.assertIsNone(caught.exception.__context__)
 
     def test_writes_subclasses_as_values_of_their_base_types(self) -> None:
         class Tier(IntEnum):

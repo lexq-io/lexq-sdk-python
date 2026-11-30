@@ -1,5 +1,6 @@
 """How lexq._json.read reads a response body, and the bodies it refuses."""
 
+import _pydecimal
 import decimal
 import json
 import subprocess
@@ -19,6 +20,9 @@ NOT_JSON = r"^The body is not JSON at line \d+, column \d+\.$"
 # The deepest body read, and the message for one nested deeper.
 DEEPEST = 256
 TOO_DEEP = "The body nests more than 256 levels deep."
+
+# The message for a number that the C implementation of decimal cannot hold.
+OUT_OF_RANGE = "The body holds a number out of range."
 
 
 def read(text: str) -> Any:
@@ -50,9 +54,23 @@ class ReadTest(unittest.TestCase):
                 self.assertIs(type(value), Decimal)
                 self.assertEqual(value.as_tuple(), Decimal(text).as_tuple())
 
-    def test_reads_an_integer_longer_than_int_reads_by_default(self) -> None:
-        digits = "9" * 5000
-        self.assertEqual(read(digits).as_tuple(), Decimal(digits).as_tuple())
+    def test_reads_numbers_longer_than_int_reads_by_default(self) -> None:
+        # The pure-Python Decimal() reads the digits of a text with int(), which refuses more than
+        # 4,300 of them by default, leading zeros included.
+        cases = [
+            ("9" * 5000, (0, (9,) * 5000, 0)),
+            ("-0." + "0" * 5000 + "1", (1, (1,), -5001)),
+            ("0." + "0" * 5000, (0, (0,), -5000)),
+            ("1e" + "0" * 5000 + "1", (0, (1,), 1)),
+        ]
+        previous = sys.get_int_max_str_digits()
+        try:
+            sys.set_int_max_str_digits(4300)
+            for text, parts in cases:
+                with self.subTest(text=text[:20]):
+                    self.assertEqual(read(text).as_tuple(), parts)
+        finally:
+            sys.set_int_max_str_digits(previous)
 
     def test_reads_objects_lists_strings_bools_and_null(self) -> None:
         value = read('{"a":[true,false,null,"s",{}],"b":{}}')
@@ -114,21 +132,44 @@ class ReadTest(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(self.refusal(body), "The body is not UTF-8.")
 
-    def test_refuses_a_number_whose_exponent_a_decimal_cannot_hold(self) -> None:
-        largest = f"1e{decimal.MAX_EMAX}"
-        self.assertEqual(read(largest), Decimal(largest))
-        for text in (f"1e{decimal.MAX_EMAX + 1}", "1e1000000000000000000"):
+    def test_reads_the_numbers_the_c_decimal_holds_and_refuses_the_rest(self) -> None:
+        emax, etiny = decimal.MAX_EMAX, decimal.MIN_ETINY
+        held = [
+            (f"1e{emax}", (0, (1,), emax)),
+            (f"9.99e{emax}", (0, (9, 9, 9), emax - 2)),
+            (f"0e{emax}", (0, (0,), emax)),
+            # Zeros before the first digit that is not zero do not count.
+            (f"0.01e{emax + 1}", (0, (1,), emax - 1)),
+            (f"0.00e{emax + 2}", (0, (0,), emax)),
+            (f"1e{etiny}", (0, (1,), etiny)),
+            (f"-0e{etiny}", (1, (0,), etiny)),
+        ]
+        for text, parts in held:
             with self.subTest(text=text):
-                self.assertEqual(
-                    self.refusal(text.encode("utf-8")), "The body holds a number whose exponent a Decimal cannot hold."
-                )
+                self.assertEqual(read(text).as_tuple(), parts)
+        out_of_range = [
+            f"1e{emax + 1}",
+            "1e1000000000000000000",
+            f"10e{emax}",
+            f"0e{emax + 1}",
+            f"1e{etiny - 1}",
+            f"1.0e{etiny}",
+            f"0e{etiny - 1}",
+            # Exponents written with more digits than int() reads by default.
+            "1e" + "9" * 5000,
+            "0e-" + "9" * 5000,
+        ]
+        for text in out_of_range:
+            with self.subTest(text=text[:40]):
+                self.assertEqual(self.refusal(text.encode("utf-8")), OUT_OF_RANGE)
+
+    def test_knows_which_implementation_of_decimal_it_has(self) -> None:
+        self.assertIs(_json._PURE_DECIMAL, decimal.Decimal is _pydecimal.Decimal)
 
     def test_reads_numbers_the_same_whatever_the_current_context(self) -> None:
         with decimal.localcontext() as context:
             context.traps[decimal.InvalidOperation] = False
-            self.assertEqual(
-                self.refusal(b"1e1000000000000000000"), "The body holds a number whose exponent a Decimal cannot hold."
-            )
+            self.assertEqual(self.refusal(b"1e1000000000000000000"), OUT_OF_RANGE)
             self.assertFalse(context.flags[decimal.InvalidOperation])
 
     def test_reads_256_levels_and_refuses_one_more_before_parsing(self) -> None:
@@ -220,15 +261,6 @@ class ReadTest(unittest.TestCase):
                     self.assertRegex(self.refusal(body), NOT_JSON)
             # On Python 3.11 this escape makes the scanner raise a plain ValueError.
             self.assertRegex(self.refusal(b'"\\u-123"'), r"^The body is not JSON( at line \d+, column \d+)?\.$")
-
-
-class DecimalTest(unittest.TestCase):
-    def test_decimal_is_the_c_implementation(self) -> None:
-        # With the pure-Python decimal, a Decimal subclass can change the text written, and a
-        # number whose exponent the C implementation cannot hold is read instead of refused.
-        import _decimal
-
-        self.assertIs(decimal.Decimal, _decimal.Decimal)
 
 
 if __name__ == "__main__":
