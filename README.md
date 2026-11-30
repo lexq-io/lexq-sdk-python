@@ -28,6 +28,20 @@ To check that the copies in `spec/` match the SHA-256 values in `spec/spec.lock`
 that `CONTRACT.md` names the version the lock records, run
 `python scripts/check_spec.py` from the repository root with Python 3.11 or later.
 
+To build the package and run its tests, run these from the repository root in a virtual
+environment with Python 3.11 or later:
+
+```sh
+python -m pip install --no-deps -r requirements/build.txt
+python -m build --no-isolation
+python -m pip install --no-deps --no-index --find-links dist --force-reinstall lexq
+python -m unittest discover -s tests
+```
+
+The tests import the installed package, so build and install it again after a change to
+`src/`. To write `src/lexq/_contract.py` again from `spec/values.json`, run
+`python scripts/generate_contract.py` from the repository root.
+
 Run the client on a server. It will refuse to start in a web page that runs Python
 through Pyodide, and in iOS and Android apps built with Python 3.13 or later, where the
 API key would reach everyone who uses the page or the app. Keep it out of a desktop app,
@@ -43,7 +57,8 @@ covers what to do when a call fails.
 I'm Sanghyun Park, and I maintain this package. I write most of it with AI coding
 tools, mainly Claude Code. I decide each change, read every commit and diff before I
 push it, and merge every pull request myself. Dependabot pushes its own branches to
-propose new versions of the CI actions, and I read those changes before I merge them.
+propose new versions of the CI actions and of the packages pinned under `requirements/`,
+and I read those changes before I merge them.
 The rules for changing the package are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Security

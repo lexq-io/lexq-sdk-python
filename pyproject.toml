@@ -1,0 +1,21 @@
+[build-system]
+# requirements/build.txt pins the same version with the SHA-256 of its files. CI installs
+# that file and builds with python -m build --no-isolation, which fails when the version
+# installed is not the one named here.
+requires = ["flit_core==4.2.0"]
+build-backend = "flit_core.buildapi"
+
+[project]
+name = "lexq"
+version = "0.1.0.dev0"
+description = "The Python client for the LexQ execution API."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = []
+
+[project.urls]
+Homepage = "https://lexq.io"
+Documentation = "https://docs.lexq.io"
+Source = "https://github.com/lexq-io/lexq-sdk-python"

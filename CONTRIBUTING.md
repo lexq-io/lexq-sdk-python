@@ -2,9 +2,9 @@
 
 These rules cover every change to this repository. What the package must do is in the
 LexQ SDK specification, copied into [spec/SPEC.md](spec/SPEC.md), and how it does that
-in Python is in [CONTRACT.md](CONTRACT.md). So far the repository holds only documents
-and the CI check of `spec/`. The code that calls LexQ, its contract tests, and the
-release workflow come in later changes.
+in Python is in [CONTRACT.md](CONTRACT.md). So far the package holds only the values in
+`src/lexq/_contract.py`, which is generated from `spec/values.json`. The code that calls
+LexQ, its contract tests, and the release workflow come in later changes.
 
 - Unit and contract tests use a fake server. A change to how a call is sent or read
   also gets one real call against a live tenant before it lands. Outputs pasted into
@@ -25,10 +25,21 @@ release workflow come in later changes.
   copy's SHA-256 differs from the lock, or when `CONTRACT.md` names a version other than
   the lock's, names the lock's more than once, or leaves it out. Any string written like
   `v1.2.3` counts as a version, even one meant as a tag of this package.
+- `spec/values.json` holds the LexQ enums and constants the specification uses, the
+  error codes it names, and the defaults. From it, `scripts/generate_contract.py` writes
+  every default and the LexQ constants the script lists into `src/lexq/_contract.py`,
+  and the tests fail when that file is not what the script writes. Never edit that file
+  by hand. When a new version of the specification adds a default, the script and the
+  tests fail until the script lists that default.
 - The package uses only Python's standard library. Add a runtime dependency only with a
   reason in the pull request. Every dependency ships into every customer's server, and
   pip installs one version of each package per environment, so the version a
   customer's application already pins can replace the one this package was tested with.
+- A tool that builds or tests the package goes in a file under `requirements/` with
+  every package it needs, each pinned to one version with the SHA-256 of each of its
+  files, and the pull request that adds it says why it is needed.
+  `requirements/build.txt` holds the tools that build the package and the packages they
+  need.
 - Errors and logging follow [Errors](spec/SPEC.md#errors) in the specification.
 - Publish only from a tag. Raise `version` in `pyproject.toml` inside the pull request,
   where a reviewer sees it beside the change that justifies it. After the merge, push
