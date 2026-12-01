@@ -22,9 +22,9 @@ sys.exit(0 if result.wasSuccessful() and result.testsRun > 0 else 1)
 class PurePythonDecimalTest(unittest.TestCase):
     def test_the_json_tests_pass_with_the_pure_python_decimal(self) -> None:
         folder = str(Path(__file__).parent)
-        result = subprocess.run(
-            [sys.executable, "-c", CODE, folder], cwd=folder, capture_output=True, text=True, timeout=300
-        )
+        # The child starts in this process's working directory, so that a relative PYTHONPATH
+        # finds the same lexq.
+        result = subprocess.run([sys.executable, "-c", CODE, folder], capture_output=True, text=True, timeout=300)
         self.assertEqual(result.returncode, 0, result.stderr)
 
 

@@ -54,7 +54,7 @@ off.
 | Nothing: the attempt timed out or the connection failed | Yes, with backoff, while the deadline allows |
 | `502`, `503`, or `504` | Yes, with backoff, while the deadline allows |
 | `429` | Yes, after `Retry-After` if the response has one, or else after a longer wait, while the deadline allows |
-| `409` with `I-002` | Yes, after a longer wait than a backoff, while the deadline allows. Another request with this key started less than a minute ago, and it is still running or failed without freeing the key. A request still running a minute after it started no longer holds the key, so a retry then runs the decision again and is billed again |
+| `409` with `I-002` | Yes, after a longer wait than a backoff, while the deadline allows. Another request with this key started less than a minute ago, and it is still running or failed without freeing the key. A request still running a minute after it started no longer holds the key, so a retry then runs the decision again and is billed as a new call |
 | `409` with `I-001` | Never. LexQ holds a successful decision for this key, made within the last 24 hours for a different request. Only a new key works until that decision is 24 hours old |
 | `403` with `B-008` | Never. The plan's monthly execution quota cannot cover the call, and a retry fails the same way until the quota resets or the plan is upgraded |
 | `500` with `P-003` | Never. An action of a matched rule failed, and running the request again fails the same way until the rule or LexQ changes |
@@ -71,22 +71,22 @@ Some failures leave the key free, so the same key then works for a new call: `42
 `403` with `B-008`, a group error (`404` with `P-001`, `403` with `P-009`, or `400` with
 `P-019`), a request with an [unpaired surrogate](#sending-a-request) in a property name
 (`400` with `C-005`), and a request that LexQ refuses before anything runs because it is
-past one of the [LexQ limits](#lexq-limits). A request that failed with `P-015` or `P-003` does not
-free its key: a repeat with that key can get `I-002` for up to a minute after the failed
-request started.
+past one of the [LexQ limits](#lexq-limits). A request that fails while LexQ evaluates
+it, such as one that gets `P-015` or `P-003`, leaves the key free too: a repeat runs right
+away and is billed as a new call.
 
 In an organization that uses
 [Fail-open](https://docs.lexq.io/glossary#billing-and-infrastructure), LexQ keeps running
 calls through some outages in its own infrastructure. When such an outage stops it from
-checking whether another request holds the idempotency key, a retry that arrives while
-the first request is still running, or after it failed, runs the decision again and is
-billed again instead of getting `I-002`. An SDK's documentation must say so where it
-describes retries.
+checking whether another request holds the idempotency key, a retry that would otherwise
+get `I-002` runs the decision again and is billed as a new call. An SDK's documentation
+must say so where it describes retries.
 
 Composite execution, `POST /api/v1/execution/composite`, takes an `Idempotency-Key` and
-follows this safeguard as single-group execution does. Batch execution takes no
-`Idempotency-Key`, so a retried batch runs and bills every item again. An SDK never
-retries a batch automatically, and it does not send the header with one.
+follows this safeguard as single-group execution does. Batch execution also takes an
+`Idempotency-Key`, but this safeguard does not cover it. An SDK never retries a batch
+automatically and does not send the header with one, so the same batch sent again runs
+every item and is billed as a new call.
 
 ### 3. Keep a circuit breaker on by default
 

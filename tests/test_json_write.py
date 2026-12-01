@@ -111,8 +111,10 @@ class WriteBodyTest(unittest.TestCase):
         larger, longer = (0, (1,), decimal.MAX_EMAX + 1), (0, (1,), 10**5000)
         if decimal.Decimal is not _pydecimal.Decimal:
             for name, parts in (("larger", larger), ("longer", longer)):
-                with self.subTest(name), self.assertRaises((decimal.InvalidOperation, OverflowError)):
-                    Decimal(parts)
+                # In a context of its own, so the flag that the refusal sets stays here.
+                with self.subTest(name), decimal.localcontext():
+                    with self.assertRaises((decimal.InvalidOperation, OverflowError)):
+                        Decimal(parts)
             return
         previous = sys.get_int_max_str_digits()
         try:
