@@ -86,6 +86,11 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(read('"a\\uD800b"'), "a\U0000d800b")
         self.assertEqual(read('"\x7f"'), "\x7f")
 
+    def test_reads_an_unpaired_surrogate_back_inside_lists_and_objects(self) -> None:
+        # LexQ writes the escape in upper case.
+        value = read('{"a":["x\\uDC00",{"b":"\\uD800y"}],"c":{"d":"\\uDFFF"}}')
+        self.assertEqual(value, {"a": ["x\U0000dc00", {"b": "\U0000d800y"}], "c": {"d": "\U0000dfff"}})
+
     def test_keeps_the_last_value_of_a_repeated_key(self) -> None:
         value = read('{"a":1,"b":2,"a":3}')
         self.assertEqual(list(value), ["a", "b"])

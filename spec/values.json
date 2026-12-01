@@ -38,6 +38,10 @@
       "httpStatus": 400
     },
     {
+      "code": "C-005",
+      "httpStatus": 400
+    },
+    {
       "code": "C-010",
       "httpStatus": 415
     },

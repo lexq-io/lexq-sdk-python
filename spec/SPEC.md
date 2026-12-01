@@ -69,8 +69,9 @@ deadline has time left.
 
 Some failures leave the key free, so the same key then works for a new call: `429`,
 `403` with `B-008`, a group error (`404` with `P-001`, `403` with `P-009`, or `400` with
-`P-019`), and a request that LexQ refuses before anything runs because it is past one of
-the [LexQ limits](#lexq-limits). A request that failed with `P-015` or `P-003` does not
+`P-019`), a request with an [unpaired surrogate](#sending-a-request) in a property name
+(`400` with `C-005`), and a request that LexQ refuses before anything runs because it is
+past one of the [LexQ limits](#lexq-limits). A request that failed with `P-015` or `P-003` does not
 free its key: a repeat with that key can get `I-002` for up to a minute after the failed
 request started.
 
@@ -307,6 +308,14 @@ caller may want to know goes in the result or to an optional hook the caller own
   with a second missing value, such as JavaScript's `undefined`, leaves out a key that
   holds it, as that language's JSON writer does. Inside a list, such a value fails the
   call instead, as described under Errors.
+- Some languages let a string hold an unpaired surrogate: one of U+D800 to U+DFFF that is
+  not half of a surrogate pair. A group ID that holds one is a programming error:
+  percent-encoding writes the UTF-8 bytes of each character, and UTF-8 cannot carry one.
+  In `facts` and `contexts`, send one as a `\uXXXX` escape, as JavaScript's
+  `JSON.stringify` does. LexQ returns one in a value, at any level, as an escape too, and
+  the SDK reads that escape back into the same surrogate, so the string comes back as it
+  was sent. A request with one in a property name, at any level, gets `400` (`C-005`).
+  The SDK still sends such a property name and leaves the refusal to LexQ.
 - An idempotency key is one or more printable ASCII characters with no space at either
   end. An HTTP client can trim the ends of a header value, and clients and servers
   disagree on characters outside ASCII, so the key that reaches LexQ could differ from the

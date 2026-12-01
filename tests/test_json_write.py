@@ -326,6 +326,13 @@ class WriteBodyTest(unittest.TestCase):
         # A low surrogate followed by a high one is not a pair.
         self.assertEqual(body({"s": "\U0000dc00\U0000d800"}), '{"facts":{"s":"\\udc00\\ud800"}}')
 
+    def test_escapes_an_unpaired_surrogate_in_top_level_and_nested_names_and_values(self) -> None:
+        # A property name that holds an unpaired surrogate goes out too, and LexQ answers the request with 400 (C-005).
+        lone = "a\U0000d800b"
+        value = {lone: [lone, {lone: lone}], "v": lone}
+        written = '{"a\\ud800b":["a\\ud800b",{"a\\ud800b":"a\\ud800b"}],"v":"a\\ud800b"}'
+        self.assertEqual(body(value, value), '{"facts":' + written + ',"contexts":' + written + "}")
+
     def test_writes_utf8_that_json_loads_reads_back(self) -> None:
         # The characters take 2, 3, and 4 bytes in UTF-8.
         written = _json.write_body({"text": "é€\N{GRINNING FACE}", "n": Decimal("1.50")})
