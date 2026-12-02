@@ -1,5 +1,6 @@
 """lexq._text makes text the client did not write fit for one line of a log."""
 
+import tracemalloc
 import unittest
 
 from lexq import _text
@@ -53,6 +54,30 @@ class CutTest(unittest.TestCase):
     def test_never_splits_a_character_that_takes_two_code_units(self) -> None:
         self.assertEqual(_text.cut("ab\N{GRINNING FACE}", 3), "ab...")
         self.assertEqual(_text.cut("\N{GRINNING FACE}\N{GRINNING FACE}", 3), "\N{GRINNING FACE}...")
+
+
+class OneLineTest(unittest.TestCase):
+    def test_makes_each_run_of_what_would_break_the_line_one_space_and_trims_the_ends(self) -> None:
+        self.assertEqual(_text.one_line(" a\r\n\N{LINE SEPARATOR}b\N{RIGHT-TO-LEFT OVERRIDE} c\x00 ", 100), "a b  c")
+        self.assertEqual(_text.one_line("\x00\N{NO-BREAK SPACE}", 100), "")
+
+    def test_cuts_as_cut_does(self) -> None:
+        self.assertEqual(_text.one_line("abcd", 3), "abc...")
+        self.assertEqual(_text.one_line("ab\N{GRINNING FACE}", 3), "ab...")
+        self.assertEqual(_text.one_line("abc   ", 3), "abc")
+
+    def test_keeps_no_more_spaces_than_the_limit_holds(self) -> None:
+        # A long run of spaces inside the text is cut where the limit falls, and the run beyond
+        # it is not kept while the rest of the text is read.
+        spaces = "a" + " " * 1_000_000 + "b"
+        tracemalloc.start()
+        try:
+            self.assertEqual(_text.one_line(spaces, 10), "a" + " " * 9 + "...")
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 100_000)
+        self.assertEqual(_text.one_line("a" + "\x00 " * 500_000 + "b", 10), "a" + " " * 9 + "...")
 
 
 if __name__ == "__main__":

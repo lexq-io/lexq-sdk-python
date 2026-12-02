@@ -173,6 +173,8 @@ class ReadTest(unittest.TestCase):
 
     def test_reads_numbers_the_same_whatever_the_current_context(self) -> None:
         with decimal.localcontext() as context:
+            # localcontext() copies the flags that earlier code left in this thread's context.
+            context.clear_flags()
             context.traps[decimal.InvalidOperation] = False
             self.assertEqual(self.refusal(b"1e1000000000000000000"), OUT_OF_RANGE)
             self.assertFalse(context.flags[decimal.InvalidOperation])

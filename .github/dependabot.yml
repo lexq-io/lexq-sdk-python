@@ -1,4 +1,4 @@
-# Actions are pinned to commit SHAs, and the packages in requirements/build.txt and
+# Actions are pinned to commit SHAs, and the packages under requirements/ and in
 # pyproject.toml to exact versions, so none of them changes on its own. Dependabot
 # proposes new versions as pull requests.
 version: 2

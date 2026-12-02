@@ -21,6 +21,43 @@ def escaped(text: str) -> str:
     return "".join(_escape(char) if unicodedata.category(char) in _UNPRINTABLE else char for char in text)
 
 
+def one_line(text: str, max_units: int) -> str:
+    """The text with each run of control characters, format characters, unassigned code
+    points, surrogate code points, and line and paragraph separators made one space, the
+    space separators at either end removed, and the rest cut as cut() cuts it.
+
+    It stops reading once it knows the text runs past max_units."""
+    out: list[str] = []
+    units = 0
+    # Spaces wait here until a character follows them, so none is left at either end.
+    pending: list[str] = []
+    in_run = False
+    for char in text:
+        category = unicodedata.category(char)
+        # More spaces than the limit holds would be cut anyway, so no more are kept.
+        if category in _UNPRINTABLE:
+            if not in_run and len(pending) <= max_units:
+                pending.append(" ")
+            in_run = True
+            continue
+        in_run = False
+        if category == "Zs":
+            if len(pending) <= max_units:
+                pending.append(char)
+            continue
+        if out:
+            waiting = pending
+        else:
+            waiting = []
+        pending = []
+        for item in (*waiting, char):
+            units += 2 if ord(item) > 0xFFFF else 1
+            if units > max_units:
+                return "".join(out) + "..."
+            out.append(item)
+    return "".join(out)
+
+
 def cut(text: str, max_units: int) -> str:
     """The text cut to at most max_units UTF-16 code units, with ... where it was cut. A
     character outside the Basic Multilingual Plane takes two code units, and a cut never

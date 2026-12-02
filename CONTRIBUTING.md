@@ -2,10 +2,9 @@
 
 These rules cover every change to this repository. What the package must do is in the
 LexQ SDK specification, copied into [spec/SPEC.md](spec/SPEC.md), and how it does that
-in Python is in [CONTRACT.md](CONTRACT.md). So far the package holds the code that writes
-request bodies and reads responses as JSON, and the values in `src/lexq/_contract.py`,
-which is generated from `spec/values.json`. The code that calls LexQ, its contract tests,
-and the release workflow come in later changes.
+in Python is in [CONTRACT.md](CONTRACT.md). So far the package holds the client, its
+contract tests, and the values in `src/lexq/_contract.py`, which is generated from
+`spec/values.json`. The release workflow comes in a later change.
 
 - No test calls LexQ, and a test that needs a server uses a fake one. A change to how a
   call is sent or read also gets one real call against a live tenant before it lands.
@@ -41,7 +40,8 @@ and the release workflow come in later changes.
   every package it needs, each pinned to one version with the SHA-256 of each of its
   files, and the pull request that adds it says why it is needed.
   `requirements/build.txt` holds the tools that build the package and the packages they
-  need.
+  need, and `requirements/typecheck.txt` the type checkers that `scripts/check_types.py`
+  runs and the packages they need.
 - Errors and logging follow [Errors](spec/SPEC.md#errors) in the specification.
 - Publish only from a tag. Raise `version` in `pyproject.toml` inside the pull request,
   where a reviewer sees it beside the change that justifies it. After the merge, push
