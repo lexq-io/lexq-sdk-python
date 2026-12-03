@@ -1,16 +1,18 @@
 """How the client reads an answer that may not be a decision."""
 
+import http.client
 import json
 import socket
 import time
 import unittest
+import uuid
 from typing import Any
 from unittest import mock
 
 from fake_lexq import FakeLexq, client_for, json_answer, raw, raw_server
 
 import lexq
-from lexq import _contract
+from lexq import _contract, _http
 
 
 def failure(fake: "FakeLexq | str", **options: Any) -> lexq.LexqError:
@@ -75,6 +77,31 @@ class ReadingTest(unittest.TestCase):
                 self.assertEqual(str(caught), message)
                 self.assertIsNone(caught.error_code)
 
+    def test_a_decision_at_each_shape_limit_is_read_and_one_past_it_is_a_failure_that_keeps_its_status(self) -> None:
+        deepest, longest = _contract.MAX_RESPONSE_NESTING_DEPTH, _contract.MAX_RESPONSE_NUMBER_LENGTH
+
+        def answer(levels: int, number: str) -> Any:
+            # The body's outermost braces, data, and inputFacts are the first three levels. The
+            # list in "wide" makes the body hold more opening brackets than the limit, so the
+            # client follows every bracket to count the depth.
+            facts = '{"deep":' + "[" * (levels - 3) + "]" * (levels - 3) + ',"wide":[],"amount":' + number + "}"
+            data = '{"traceId":"t","executedAt":"now","totalProcessingTimeMs":1,"inputFacts":' + facts + "}"
+            return raw(200, ('{"result":"SUCCESS","data":' + data + "}").encode())
+
+        amount = "1." + "5" * (longest - 2)
+        with FakeLexq(answer(deepest, amount)) as fake:
+            result = client_for(fake).execute("g", {}, fallback=lambda e: e)
+        self.assertEqual(result.source, "lexq")
+        self.assertEqual(str(result.input_facts["amount"]), amount)
+        cases = [
+            (answer(deepest + 1, "1"), f"LexQ answered 200 with a body that nests more than {deepest} levels deep"),
+            (answer(deepest, amount + "5"), f"LexQ answered 200 with a body that holds a number longer than {longest} characters"),
+        ]
+        for responder, message in cases:
+            with self.subTest(message=message), FakeLexq(responder) as fake:
+                caught = failure(fake, retries=False)
+                self.assertEqual((caught.reason, caught.status, str(caught)), ("response", 200, message))
+
     def test_lexqs_message_stays_on_one_line_and_within_the_limit(self) -> None:
         def said(message: str) -> str:
             with FakeLexq(json_answer(400, {"result": "ERROR", "errorCode": "X-1", "message": message})) as fake:
@@ -95,9 +122,48 @@ class ReadingTest(unittest.TestCase):
     def test_an_error_code_of_the_wrong_form_is_not_kept(self) -> None:
         kept = "A" * _contract.MAX_ERROR_CODE_LENGTH
         for code, expected in [(kept, kept), ("ACT_033-x", "ACT_033-x"), (kept + "A", None), ("", None),
-                               ("P-0\n15", None), ("P 015", None), (15, None), (None, None)]:
+                               ("P-0\n15", None), ("P 015", None), ("P-0\N{ARABIC-INDIC DIGIT THREE}5", None),
+                               (15, None), (None, None)]:
             with self.subTest(code=code), FakeLexq(json_answer(400, {"result": "ERROR", "errorCode": code})) as fake:
                 self.assertEqual(failure(fake).error_code, expected)
+
+    def test_the_error_keeps_the_trace_id_of_a_recorded_failure_when_it_has_the_form(self) -> None:
+        kept = "t" * _contract.MAX_TRACE_ID_LENGTH
+        # LexQ's trace IDs are UUIDs.
+        like_lexqs = str(uuid.UUID(int=1))
+        # Letters and digits outside ASCII, such as an accented letter or an Arabic-Indic digit, are
+        # not of the form.
+        for trace, expected in [(like_lexqs, like_lexqs), (kept, kept), ("A_b-9", "A_b-9"), (kept + "t", None), ("", None),
+                                ("a\nb", None), ("a b", None), ("t\N{LATIN SMALL LETTER E WITH ACUTE}", None),
+                                ("t\N{ARABIC-INDIC DIGIT THREE}", None), (15, None), (None, None)]:
+            body = {"result": "ERROR", "errorCode": "P-015", "data": {"traceId": trace}}
+            with self.subTest(trace=trace), FakeLexq(json_answer(400, body)) as fake:
+                self.assertEqual(failure(fake).trace_id, expected)
+        traced = {"traceId": like_lexqs}
+        # Only an answer whose result is ERROR reports a failed execution.
+        untraced = [
+            json_answer(404, {"result": "ERROR", "errorCode": "P-001"}),
+            json_answer(404, {"result": "ERROR", "data": [traced]}),
+            json_answer(404, {"result": "ERROR", "traceId": like_lexqs}),
+            json_answer(500, {"result": "SUCCESS", "data": traced}),
+            json_answer(200, {"result": "SUCCESS", "data": traced}),
+            json_answer(404, {"data": traced}),
+        ]
+        for responder in untraced:
+            with FakeLexq(responder) as fake:
+                self.assertIsNone(failure(fake, retries=False).trace_id)
+        redirect = json_answer(302, {"result": "ERROR", "data": traced}, {"Location": "https://elsewhere.example"})
+        with FakeLexq(redirect) as fake:
+            self.assertEqual(failure(fake).trace_id, like_lexqs)
+
+    def test_the_error_keeps_only_the_trace_id_of_the_answer_the_call_ended_on(self) -> None:
+        traced = json_answer(503, {"result": "ERROR", "errorCode": "C-004", "data": {"traceId": "t-1"}})
+        with FakeLexq(traced, json_answer(400, {"result": "ERROR", "errorCode": "P-015"})) as fake:
+            caught = failure(fake)
+        self.assertEqual([a.status for a in caught.attempts], [503, 400])
+        self.assertIsNone(caught.trace_id)
+        with FakeLexq(traced) as fake:
+            self.assertEqual(failure(fake, retries=False).trace_id, "t-1")
 
     def test_the_code_is_read_from_error_code_not_code(self) -> None:
         with FakeLexq(json_answer(409, {"result": "ERROR", "code": "I-002"})) as fake:
@@ -177,16 +243,77 @@ class ReadingTest(unittest.TestCase):
                 self.assertEqual(caught.reason, "connection")
                 self.assertIn(str(caught), [f"Could not reach LexQ: {name}", "Could not reach LexQ: http.client.IncompleteRead"])
 
-    def test_an_endless_run_of_100_continue_answers_stops_once_the_connection_carried_too_much(self) -> None:
-        def endless(conn: Any) -> None:
-            answer = b"HTTP/1.1 100 Continue\r\nX-Pad: " + b"x" * 60_000 + b"\r\n\r\n"
-            for _ in range(1_000):
-                conn.sendall(answer)
+    def test_an_endless_run_of_interim_answers_stops_once_the_connection_carried_too_much(self) -> None:
+        # Each answer carries about 6 MB of headers, so the client's limit stops the run within a
+        # few answers, before http.client in Python 3.11.18 refuses a run of a hundred 100 Continue
+        # answers.
+        pad = b"".join(b"X-Pad-%d: %s\r\n" % (i, b"x" * 60_000) for i in range(99))
+        for status_line in (b"100 Continue", b"103 Early Hints"):
 
-        caught, read = failure_and_bytes_read(raw_server(endless))
-        self.assertEqual((caught.reason, caught.status), ("connection", None))
-        self.assertEqual(str(caught), "Could not reach LexQ: http.client.HTTPException")
-        self.assertLessEqual(read, MOST_READ)
+            def endless(conn: Any, status_line: bytes = status_line) -> None:
+                answer = b"HTTP/1.1 " + status_line + b"\r\n" + pad + b"\r\n"
+                for _ in range(10):
+                    conn.sendall(answer)
+
+            with self.subTest(status_line=status_line):
+                caught, read = failure_and_bytes_read(raw_server(endless))
+                self.assertEqual((caught.reason, caught.status), ("connection", None))
+                self.assertEqual(str(caught), "Could not reach LexQ: http.client.HTTPException")
+                # The client's limit stopped the run, not anything before it.
+                self.assertGreater(read, _contract.MAX_RESPONSE_BYTES)
+                self.assertLessEqual(read, MOST_READ)
+
+    def test_interim_answers_before_the_final_one_are_skipped(self) -> None:
+        body = b'{"result":"SUCCESS","data":{"traceId":"t","executedAt":"now","totalProcessingTimeMs":1}}'
+        final = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
+        hints = b"HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n"
+        several = b"".join(b"HTTP/1.1 %s\r\n\r\n" % line for line in (b"100 Continue", b"102 Processing", b"103 Early Hints", b"199 Other"))
+        cases = {
+            # In one write, the final answer reaches the buffer that read the interim one.
+            "103 in the same write": (hints + final,),
+            "103 written apart": (hints, final),
+            "100, 102, 103, and 199": (several, final),
+        }
+        for name, writes in cases.items():
+
+            def answer(conn: Any, writes: tuple[bytes, ...] = writes) -> None:
+                for data in writes:
+                    conn.sendall(data)
+                    time.sleep(0.05)
+
+            with self.subTest(name):
+                result = client_for(raw_server(answer)).execute("g", {}, fallback=lambda e: e)
+                self.assertEqual((result.source, result.trace_id), ("lexq", "t"))
+
+    def test_reading_past_interim_answers_passes_on_what_http_client_gives_begin(self) -> None:
+        # Later versions of http.client call begin() with keyword arguments, such as
+        # support_continue. Every begin() the client calls must get them too.
+        given: list[dict[str, Any]] = []
+        statuses = iter([103, 103, 200])
+
+        def begin(response: Any, **kwargs: Any) -> None:
+            given.append(kwargs)
+            response.headers = {}
+            response.status = next(statuses)
+
+        with mock.patch.object(http.client.HTTPResponse, "begin", begin):
+            response = _http._Response.__new__(_http._Response)
+            response.begin(support_continue=False)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(given, [{"support_continue": False}] * 3)
+
+    def test_an_answer_that_switches_protocols_is_a_failed_connection(self) -> None:
+        switch = b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
+        for name, sent in (("101", switch), ("103, then 101", b"HTTP/1.1 103 Early Hints\r\n\r\n" + switch)):
+
+            def answer(conn: Any, sent: bytes = sent) -> None:
+                conn.sendall(sent)
+
+            with self.subTest(name):
+                caught = failure(raw_server(answer), retries=False)
+                self.assertEqual((caught.reason, caught.status, caught.error_code), ("connection", None, None))
+                self.assertEqual(str(caught), "Could not reach LexQ: 101 Switching Protocols")
+                self.assertEqual([a.outcome for a in caught.attempts], ["connection"])
 
     def test_an_answer_sent_before_the_whole_body_went_out_is_read(self) -> None:
         def early(conn: Any) -> None:

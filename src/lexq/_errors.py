@@ -43,6 +43,12 @@ class LexqError(Exception):
     """Every attempt, in order. Empty when nothing was sent."""
     idempotency_key: str | None
     """The key the call used, or None when the client refused the key the caller gave."""
+    trace_id: str | None
+    """The trace ID in data.traceId of the answer the call ended on, when that answer has result
+    ERROR, or None when the call ended without such an answer or the answer has no trace ID of
+    the form the client keeps. LexQ sends one when it recorded the failed execution in its
+    execution history, except in a 500 that carries C-004. Store it as you would the trace_id
+    of a decision."""
 
     def __init__(
         self,
@@ -53,6 +59,7 @@ class LexqError(Exception):
         error_code: str | None = None,
         attempts: tuple[Attempt, ...] = (),
         idempotency_key: str | None = None,
+        trace_id: str | None = None,
     ) -> None:
         super().__init__(message)
         self.reason = reason
@@ -60,6 +67,7 @@ class LexqError(Exception):
         self.error_code = error_code
         self.attempts = tuple(attempts)
         self.idempotency_key = idempotency_key
+        self.trace_id = trace_id
 
     def __reduce__(self) -> tuple[Any, ...]:
         # Exception's own __reduce__ calls the class with the message alone, which the

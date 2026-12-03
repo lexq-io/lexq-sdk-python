@@ -15,11 +15,18 @@ returns the decision. This package makes that call, with four safeguards:
 - Every call has a deadline that covers its retries.
 - An attempt that times out or hits a temporary error is sent again with the same
   `Idempotency-Key`. If LexQ has already finished an earlier attempt successfully, it
-  returns that result instead of running the decision again. In an organization that
-  uses [Fail-open](https://docs.lexq.io/glossary#billing-and-infrastructure), LexQ keeps
-  running calls when an outage stops it from checking whether another request holds the
-  key. A retry that arrives then, while an earlier attempt still holds the key, runs the
-  decision again and is billed as a new call.
+  returns that result instead of running the decision again, unless a fault on LexQ's side
+  keeps it from finding that result. LexQ may have run an attempt that timed out, lost its
+  connection, or got a `502` or `504`, so these failures share one retry per call. An
+  attempt that could not connect, or got back something other than an HTTP answer the
+  client can read, such as a `101`, counts as one of them. After a `503`, a `429`, or
+  `I-002`, the call tries again while its deadline and the limit of 4 attempts allow. In an
+  organization that uses
+  [Fail-open](https://docs.lexq.io/glossary#billing-and-infrastructure), LexQ keeps
+  running calls through some outages in its own infrastructure. If the first attempt or a
+  retry arrives during an outage that keeps LexQ from checking whether the key is already
+  in use, a retry that arrives before LexQ has finished an earlier attempt may run the
+  decision again and be billed as a new call.
 - A circuit breaker stops calling LexQ for a while when calls keep failing.
 - Every call requires a fallback, which returns the value your service uses when the call
   fails.
@@ -127,7 +134,8 @@ By default a call has a 15-second deadline and 10 seconds per attempt. Pass a sh
 deadline covers every attempt and every wait between them, but not the fallback. When
 the deadline runs out after a request was sent, LexQ may still finish and bill that
 decision. If it succeeded, repeating the call within 24 hours with the error's
-`idempotency_key` returns it instead of running it again.
+`idempotency_key` returns it instead of running it again, unless a fault on LexQ's side
+keeps LexQ from finding it.
 [Retrying a Failed Call](https://docs.lexq.io/api/execution#retrying-a-failed-call) says
 what a repeat gets otherwise.
 
@@ -137,22 +145,25 @@ report its idempotency key, so pass your own with `idempotency_key` when a call 
 interrupted but you still want its decision.
 
 A call that makes an attempt counts toward the circuit breaker when its deadline runs out,
-or its last attempt times out, cannot connect, loses its connection, gets a reply that is
-not HTTP, or gets a 5xx that does not carry `P-003`. `P-003` means an action of one of
-your rules failed, not that LexQ is down. By default, after 5 counted calls in a row, calls
-go straight to the fallback for 10 seconds, and then one trial call goes through while the
+or its last attempt times out, cannot connect, loses its connection, gets back something
+other than an HTTP answer the client can read, such as a `101` that switches protocols, or
+gets a 5xx that does not carry `P-003`. `P-003` means an action of one of your rules
+failed, not that LexQ is down. By default, after 5 counted calls in a row, calls go
+straight to the fallback for 10 seconds, and then one trial call goes through while the
 others still get the fallback. If the trial counts, the breaker opens again. If the trial
 ends with an answer that does not count, the breaker closes. If the trial makes no attempt
 or is interrupted, the next call is the trial.
 
 The fallback receives a `LexqError`. `reason` says why the call ended without LexQ's
 decision, and `status` and `error_code` hold the HTTP status and `errorCode` of the answer
-that ended the call, if an answer did. `attempts` lists every attempt, and
-`idempotency_key` holds the key the call used, unless the key itself was refused. The
-message is one line and can include LexQ's own message, but never the API key or a raw
-response body. When the client refuses a value in the facts or the contexts, the message
-names it by its key path, such as `facts.items[3]`, instead of quoting it. The package
-logs nothing itself.
+that ended the call, if an answer did. When that answer reports a failed execution that
+LexQ recorded, such as one that got `P-015`, `trace_id` holds the trace ID of its record:
+store it as you would a decision's `trace_id`. A `500` with `C-004` carries no trace ID.
+`attempts` lists every attempt, and `idempotency_key` holds the key the call used, unless
+the key itself was refused. The message is one line and can include LexQ's own message,
+but never the API key or a raw response body. When the client refuses a value in the
+facts or the contexts, the message names it by its key path, such as `facts.items[3]`,
+instead of quoting it. The package logs nothing itself.
 
 `execute` waits, and runs the fallback in the calling thread. One client is safe to call
 from many threads at once, and those calls share its circuit breaker. The signatures of
@@ -178,8 +189,8 @@ The tests import the installed package, so build and install it again after a ch
 `src/`. To check that mypy and pyright report a call without a fallback, run
 `python -m pip install --no-deps -r requirements/typecheck.txt` and then
 `python scripts/check_types.py` in the same environment. To write
-`src/lexq/_contract.py` again from `spec/values.json`, run
-`python scripts/generate_contract.py` from the repository root.
+`src/lexq/_contract.py` again from `spec/values.json` and the version in `pyproject.toml`,
+run `python scripts/generate_contract.py` from the repository root.
 
 ## Maintenance
 

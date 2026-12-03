@@ -15,7 +15,8 @@ QUOTA_EXCEEDED = "B-008"
 ACTION_FAILED = "P-003"
 
 _NEVER_RETRIED = frozenset({KEY_SPENT, QUOTA_EXCEEDED, ACTION_FAILED})
-_RETRIED_STATUSES = frozenset({502, 503, 504})
+# LexQ may have run the decision of an attempt that got one of these.
+_MAY_HAVE_RUN_STATUSES = frozenset({502, 504})
 
 Uniform = Callable[[float, float], float]
 """Draws a random number between two bounds, both included, as random.uniform does."""
@@ -40,6 +41,14 @@ _MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec"
 _EPOCH_DAY = datetime.date(1970, 1, 1).toordinal()
 
 
+def may_have_run(status: int | None, error_code: str | None) -> bool:
+    """Whether LexQ may have run the decision of a failed attempt: the attempt timed out, its
+    connection failed, or it got a 502 or 504 whose code no row of the retry table names."""
+    if status is None:
+        return True
+    return status in _MAY_HAVE_RUN_STATUSES and error_code != KEY_IN_USE and error_code not in _NEVER_RETRIED
+
+
 def wait(
     status: int | None,
     error_code: str | None,
@@ -47,19 +56,22 @@ def wait(
     failed_attempts: int,
     now: float,
     uniform: Uniform,
+    used_the_one_retry: bool,
 ) -> float | None:
-    """The seconds to wait before the next attempt, or None when the failure is never retried.
+    """The seconds to wait before the next attempt, or None when the failure is not retried.
 
     status is None when no answer came back: the attempt timed out or its connection failed.
-    now is the time in seconds since 1970, for a Retry-After that holds a date.
+    now is the time in seconds since 1970, for a Retry-After that holds a date. A call resends
+    an attempt for which may_have_run() is true only once: used_the_one_retry says whether it
+    already has.
     """
-    if status is None:
-        return _backoff(failed_attempts, uniform)
+    if may_have_run(status, error_code):
+        return None if used_the_one_retry else _backoff(failed_attempts, uniform)
     if error_code == KEY_IN_USE:
         return _within(_contract.KEY_IN_USE_WAIT, uniform)
     if error_code in _NEVER_RETRIED:
         return None
-    if status in _RETRIED_STATUSES:
+    if status == 503:
         return _backoff(failed_attempts, uniform)
     if status == 429:
         asked = None if retry_after is None else seconds_asked(retry_after, now)

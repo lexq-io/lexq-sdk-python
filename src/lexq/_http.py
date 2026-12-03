@@ -23,9 +23,10 @@ class TimedOut(Exception):
 
 
 class ConnectionFailed(Exception):
-    """The attempt could not connect, or the connection broke before the answer was whole.
-    name is the class of the error behind it, such as ConnectionRefusedError, for a message
-    that names the kind of failure and quotes nothing that came over the network."""
+    """The attempt could not connect, the connection broke before the answer was whole, or what
+    came back was not an answer the client can read. name says what kind of failure it was and
+    quotes nothing that came over the network: the class of the error behind it, such as
+    ConnectionRefusedError, or 101 Switching Protocols for an answer that switches protocols."""
 
     def __init__(self, name: str) -> None:
         super().__init__(name)
@@ -34,6 +35,23 @@ class ConnectionFailed(Exception):
 
 class _TooMuch(Exception):
     """The connection carried more bytes than an answer within the limit can."""
+
+
+class _Response(http.client.HTTPResponse):
+    """An answer read past every 1xx answer before it except a 101. http.client skips a 100
+    itself, and returns any other 1xx as if it were the final answer."""
+
+    def begin(self, *args: Any, **kwargs: Any) -> None:
+        # Later versions of http.client pass begin() keyword arguments, such as support_continue,
+        # so every call passes on what it was given.
+        super().begin(*args, **kwargs)
+        # A 101 is left for send(): it switches protocols, which only a client that asked for the
+        # switch can handle.
+        while 102 <= self.status < 200:
+            # begin() reads nothing while headers is set. The next answer is read through the same
+            # buffered file, which may already hold its first bytes.
+            self.headers = None  # type: ignore[assignment]
+            super().begin(*args, **kwargs)
 
 
 class Answer(NamedTuple):
@@ -101,9 +119,11 @@ def send(
 ) -> Answer:
     """POSTs the body and returns the answer, reading at most limit bytes of its body.
 
-    The deadline is a time.monotonic() value. Raises TimedOut when it passes first, and
-    ConnectionFailed when the host cannot be resolved or reached, TLS fails, or the
-    connection breaks or carries something that is not HTTP.
+    The deadline is a time.monotonic() value. Interim answers before the final one, 100 and 102
+    to 199, are skipped. Raises TimedOut when the deadline passes first, and ConnectionFailed
+    when the host cannot be resolved or reached, TLS fails, the connection breaks, it carries
+    something that is not HTTP or more bytes before the headers end than an answer within the
+    limit can, or the answer is a 101, which switches protocols.
     """
     sock = _connect(target, context, deadline)
     try:
@@ -116,9 +136,12 @@ def send(
         # An application can turn on http.client's debug output for every connection, which
         # prints each request, x-api-key and body included.
         connection.set_debuglevel(0)
+        connection.response_class = _Response
         connection.sock = _DeadlineSocket(sock, deadline, limit + _HEADROOM)
         try:
             response = _request(connection, target.prefix + path, headers, body)
+            if response.status == 101:
+                raise ConnectionFailed("101 Switching Protocols")
             # The first of a repeated header counts.
             answer_headers: dict[str, str] = {}
             for name, value in response.getheaders():
@@ -139,8 +162,8 @@ def send(
             raise TimedOut from None
         except _TooMuch:
             # The connection carried more than the room before the headers ended, as an endless
-            # run of 100 Continue answers does where http.client reads one after another without
-            # a limit. The name is the one http.client gives an answer with too many headers.
+            # run of interim answers does. The name is the one http.client gives an answer with
+            # too many headers.
             raise ConnectionFailed("http.client.HTTPException") from None
         except OSError as error:
             if _ran_out(error):

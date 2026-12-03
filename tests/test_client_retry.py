@@ -104,11 +104,43 @@ class RetryTest(unittest.TestCase):
                 self.assertEqual(len(fake.received), 2)
                 self.assertEqual(waits.seconds, [0.05])
 
-    def test_a_connection_that_fails_is_retried_until_the_attempt_limit(self) -> None:
+    def test_a_connection_that_fails_is_retried_once(self) -> None:
         result, waits = calling(closed_port())
         self.assertEqual(result.error.reason, "connection")
-        self.assertEqual([a.outcome for a in result.error.attempts], ["connection"] * _contract.MAX_ATTEMPTS)
-        self.assertEqual(waits.seconds, [0.05, 0.1, 0.2])
+        self.assertEqual([a.outcome for a in result.error.attempts], ["connection", "connection"])
+        self.assertEqual(waits.seconds, [0.05])
+
+    def test_a_timeout_a_failed_connection_a_502_and_a_504_share_one_retry(self) -> None:
+        # LexQ may have run each of these, so the second of them ends the call.
+        cases = {
+            "timeout, timeout": (hang(), hang()),
+            "dropped, 502": (drop(), error(502, "C-004")),
+            "502, 504": (error(502, "C-004"), error(504, "C-004")),
+            "504, timeout": (error(504, "C-004"), hang()),
+        }
+        for name, (first, second) in cases.items():
+            with self.subTest(name), FakeLexq(first, second, decision()) as fake:
+                result, waits = calling(fake, attempt_timeout=0.2)
+                self.assertEqual(result.source, "fallback")
+                self.assertEqual(len(fake.received), 2)
+                self.assertEqual(waits.seconds, [0.05])
+
+    def test_a_503_a_429_and_i002_do_not_use_the_one_retry(self) -> None:
+        cases = {
+            "503": error(503, "C-004"),
+            "429": error(429, "C-007"),
+            "I-002": error(409, "I-002"),
+            "I-002 with a 502": error(502, "I-002"),
+        }
+        for name, first in cases.items():
+            # The one retry goes to the timeout after the first answer, and the 502 after that
+            # ends the call.
+            with self.subTest(name), FakeLexq(first, hang(), error(502, "C-004"), decision()) as fake:
+                result, waits = calling(fake, attempt_timeout=0.2)
+                self.assertEqual(result.source, "fallback")
+                self.assertEqual([a.outcome for a in result.error.attempts], ["response", "timeout", "response"])
+                self.assertEqual((result.error.status, len(fake.received)), (502, 3))
+                self.assertEqual(waits.seconds[1:], [0.1])
 
     def test_the_backoff_after_each_failed_attempt_is_drawn_from_its_range(self) -> None:
         for draw, expected in (("low", [0.05, 0.1, 0.2]), ("high", [0.1, 0.2, 0.4])):
@@ -153,7 +185,7 @@ class RetryTest(unittest.TestCase):
 
     def test_the_codes_that_the_retry_table_never_retries_are_never_retried(self) -> None:
         for code in ("I-001", "B-008", "P-003"):
-            for status in (409, 403, 429, 500, 503):
+            for status in (409, 403, 429, 500, 502, 503, 504):
                 with self.subTest(code=code, status=status), FakeLexq(error(status, code)) as fake:
                     result, waits = calling(fake)
                     self.assertEqual((len(fake.received), waits.seconds), (1, []))
@@ -165,7 +197,7 @@ class RetryTest(unittest.TestCase):
         self.assertEqual((result.source, len(fake.received)), ("lexq", 2))
 
     def test_a_code_that_is_retried_is_retried_whatever_the_status(self) -> None:
-        for status in (400, 500, 302, 200):
+        for status in (400, 500, 502, 504, 302, 200):
             with self.subTest(status=status), FakeLexq(json_answer(status, {"result": "ERROR", "errorCode": "I-002"}), decision()) as fake:
                 result, waits = calling(fake)
                 self.assertEqual((result.source, waits.seconds), ("lexq", [1.0]))

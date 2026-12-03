@@ -1,5 +1,5 @@
-"""src/lexq/_contract.py is what scripts/generate_contract.py writes from spec/values.json,
-and the package these tests import holds that file unchanged."""
+"""src/lexq/_contract.py is what scripts/generate_contract.py writes from spec/values.json and
+pyproject.toml, and the package these tests import holds that file unchanged."""
 
 import subprocess
 import sys

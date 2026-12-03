@@ -51,8 +51,9 @@ off.
 
 | What came back | Retry |
 |---|---|
-| Nothing: the attempt timed out or the connection failed | Yes, with backoff, while the deadline allows |
-| `502`, `503`, or `504` | Yes, with backoff, while the deadline allows |
+| Nothing: the attempt timed out or the connection failed | Once per call, with backoff, while the deadline allows |
+| `502` or `504` | Once per call, with backoff, while the deadline allows |
+| `503` | Yes, with backoff, while the deadline allows |
 | `429` | Yes, after `Retry-After` if the response has one, or else after a longer wait, while the deadline allows |
 | `409` with `I-002` | Yes, after a longer wait than a backoff, while the deadline allows. Another request with this key started less than a minute ago, and it is still running or failed without freeing the key. A request still running a minute after it started no longer holds the key, so a retry then runs the decision again and is billed as a new call |
 | `409` with `I-001` | Never. LexQ holds a successful decision for this key, made within the last 24 hours for a different request. Only a new key works until that decision is 24 hours old |
@@ -63,6 +64,13 @@ off.
 A row that names a code applies to that code whatever the HTTP status, and wins over a
 row that names only a status, because the [error codes](https://docs.lexq.io/api/errors)
 reference says a code's status may change.
+
+LexQ may have run the decision when an attempt timed out, its connection failed, or it got
+a `502` or `504`. A call sends such an attempt again only once: a timeout, a failed
+connection, a `502`, and a `504` share that one retry, and once it is used, the next
+attempt that fails in one of those ways ends the call. A connection that failed before the
+request went out counts the same. Retries after `503`, `429`, and `I-002` do not use that
+retry.
 
 Retries also stop after the number of attempts in [Defaults](#defaults), even when the
 deadline has time left.
@@ -77,9 +85,10 @@ away and is billed as a new call.
 
 In an organization that uses
 [Fail-open](https://docs.lexq.io/glossary#billing-and-infrastructure), LexQ keeps running
-calls through some outages in its own infrastructure. When such an outage stops it from
-checking whether another request holds the idempotency key, a retry that would otherwise
-get `I-002` runs the decision again and is billed as a new call. An SDK's documentation
+calls through some outages in its own infrastructure. If the first request or a retry
+arrives during an outage that keeps LexQ from checking whether the idempotency key is
+already in use, the retry does not get `I-002` even while the first request is still
+running: it runs the decision again and is billed as a new call. An SDK's documentation
 must say so where it describes retries.
 
 Composite execution, `POST /api/v1/execution/composite`, takes an `Idempotency-Key` and
@@ -90,10 +99,10 @@ every item and is billed as a new call.
 
 ### 3. Keep a circuit breaker on by default
 
-The breaker counts calls, not attempts. A call adds one when it ends with the fallback
-because the deadline ran out, or because its last attempt timed out, failed to connect,
-or got a 5xx, unless its `errorCode` is `P-003`. Any other call that got a response resets
-the count to zero. A call that sent nothing, because the breaker was open or the call
+The breaker counts calls, not attempts. A call adds one when it ends with the fallback as
+a `deadline`, `timeout`, or `connection` failure, or as a `response` failure with a 5xx
+status, unless its `errorCode` is `P-003`. Any other call that got a response resets the
+count to zero. A call that sent nothing, because the breaker was open or the call
 failed before sending, leaves the count alone.
 
 A `P-003` does not mean LexQ is down: it answered, and one rule's action failed. A
@@ -148,7 +157,7 @@ Everything else uses the fallback. The error the fallback receives names one rea
 | `invalid_input` | The SDK refused to send the request, for a reason in the list below |
 | `deadline` | The call's deadline ran out before LexQ's whole answer arrived |
 | `timeout` | The last attempt did not get its whole answer within its own timeout, which ended before the call's deadline, and no retry followed |
-| `connection` | The last attempt could not connect, or the connection broke |
+| `connection` | The last attempt could not connect, the connection broke, or what came back was not an HTTP response the SDK can read, such as an unrequested `101` |
 | `response` | An answer came back that is not a decision |
 
 An SDK refuses a request as `invalid_input`, not as a programming error, when it has:
@@ -164,10 +173,14 @@ An SDK refuses a request as `invalid_input`, not as a programming error, when it
 The error lists every attempt in order, with each attempt's outcome, HTTP status, LexQ's
 `errorCode`, and duration, and it carries the idempotency key the call used. When the
 call ended on an answer, the error carries that answer's status and any `errorCode`, and
-its message includes any `message` LexQ sent. An `invalid_input` error keeps the error
-that stopped the request as its cause. When the SDK refused the idempotency key itself,
-the error leaves the key out, because such a key can hold a character that breaks a log
-line, such as a line break.
+its message includes any `message` LexQ sent. An answer that reports a failed
+single-group or composite execution LexQ recorded in its execution history carries the
+record's trace ID in `data.traceId`, except a `500` with `C-004`, which carries none.
+When such an answer ends the call, the error carries that trace ID too, if it has the form
+in [Defaults](#defaults), and the caller stores it as it would the `traceId` of a decision.
+An `invalid_input` error keeps the error that stopped the request as its cause. When the
+SDK refused the idempotency key itself, the error leaves the key out, because such a key
+can hold a character that breaks a log line, such as a line break.
 
 When LexQ finished the call's decision and it succeeded, repeating the call with the
 error's key within 24 hours returns the decision instead of running a second one.
@@ -193,11 +206,28 @@ caller may want to know goes in the result or to an optional hook the caller own
 - Never follow a redirect. Many HTTP clients follow redirects by default and would send
   the request's headers, `x-api-key` included, to the new address. A `3xx` is a failure
   that keeps its status.
+- Skip every `100` and every `102` to `199` that comes before the final response, and read
+  the final one. RFC 9110 requires a client to be able to parse such responses, even ones
+  it did not expect. A `101` is outside this rule: it switches protocols, which only an
+  HTTP client that asked to switch can handle, and an SDK that did not ask treats an
+  attempt that gets one as a `connection` failure. A test answers an attempt with a `103`
+  before a decision and gets the decision.
 - A response whose body is not JSON, or has no `result`, is a failure that keeps its HTTP
   status and any `errorCode` in the body.
 - Read at most the number of bytes in [Defaults](#defaults). A larger body is a failure
-  that keeps its status, even when it carries a decision, so one response cannot fill the
-  caller's memory. A body whose declared length is over the limit is not read at all.
+  that keeps its status, even when it carries a decision. A body whose declared length is
+  over the limit is not read at all.
+- The byte limit bounds what an SDK reads, not what the values take once built: depending
+  on its shape, a body can take many times its size in memory. An SDK also refuses two
+  shapes, and builds no value past either limit: nesting deeper than the limit in
+  [Defaults](#defaults), which can overflow a parser's stack or make it build an object
+  for every level, and a number longer than the limit there, which some decimal types read
+  in time that grows with the square of its length. Nesting is counted as in
+  [LexQ limits](#lexq-limits), with the body's outermost braces as the first level. A
+  number's length is the number of characters it takes in the body, its sign, decimal
+  point, and exponent included. A body past either limit is a failure that keeps its
+  status, even when it carries a decision. A test reads a body at each limit as a decision
+  and fails a body one past it.
 - A LexQ response has two branches. `result: "SUCCESS"` carries `data`, and
   `result: "ERROR"` carries `errorCode` and `message`. The key is `errorCode`, not
   `code`, and reading the wrong key fails silently: every error arrives without a code.
@@ -300,6 +330,9 @@ caller may want to know goes in the result or to an optional hook the caller own
   the group ID as one path segment, writing a space as `%20`. A group ID that is empty,
   `.`, or `..` is a programming error: encoding leaves it as it is, so an empty ID drops
   the group from the path, and a URL parser treats `.` and `..` as steps to another path.
+- Send a `User-Agent` made of the SDK's repository name, a slash, and the version of the
+  SDK's package, such as `User-Agent: lexq-sdk-python/0.1.0`. The version is the
+  package's, not this specification's.
 - Send `null` as JSON `null` and keep its key, at every level of `facts` and
   `contexts`. LexQ treats a key sent as `null` differently from a key left out. A
   condition on a `null` value does not match, even in a rule that blocks. If an
@@ -346,9 +379,12 @@ Every SDK uses these values.
 | Counted calls in a row that open the breaker | 5 |
 | Breaker cool-down before a trial | 10 seconds |
 | Largest response body read | 16 MiB |
+| Deepest nesting in a response body | 512 levels, counting the body's outermost braces |
+| Longest number in a response body | 10,000 characters |
 | Longest part of LexQ's `message` in an error message | 1,000 UTF-16 code units, then `...` |
 | Longest key path in an error message | 300 UTF-16 code units, then `...` |
 | Form of an `errorCode` the error keeps | 1 to 32 ASCII letters, digits, hyphens, or underscores |
+| Form of a trace ID the error keeps | 1 to 64 ASCII letters, digits, hyphens, or underscores |
 
 The two lengths in an error message are counted after the text is made one line, as
 [Errors](#errors) describes.

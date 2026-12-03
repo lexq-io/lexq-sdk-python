@@ -3,6 +3,7 @@ the client refuses to start."""
 
 import contextlib
 import http.client
+import importlib.metadata
 import io
 import json
 import os
@@ -73,6 +74,13 @@ class SendingTest(unittest.TestCase):
         self.assertEqual(request.headers["idempotency-key"], "key-1")
         self.assertNotIn("authorization", request.headers)
         self.assertEqual(request.body, b'{"facts":{"amount":1}}')
+
+    def test_the_user_agent_is_the_repository_name_and_the_version_of_the_installed_package(self) -> None:
+        with FakeLexq(decision()) as fake:
+            client_for(fake).execute("g", {}, fallback=no_fallback)
+        # The version that pip records for the package these tests import, which the build
+        # takes from pyproject.toml.
+        self.assertEqual(fake.received[0].headers["user-agent"], "lexq-sdk-python/" + importlib.metadata.version("lexq"))
 
     def test_the_group_id_is_encoded_into_one_path_segment(self) -> None:
         with FakeLexq(decision()) as fake:

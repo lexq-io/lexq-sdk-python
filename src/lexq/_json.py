@@ -63,12 +63,6 @@ _SHORT_ESCAPES = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\f": "\\f", "\n": "\\n
 # one character, so the string would not come back as it was sent.
 _SURROGATE_PAIR = re.compile("[\U0000d800-\U0000dbff][\U0000dc00-\U0000dfff]")
 
-# The deepest response read, counting the body's outermost brackets: far more than the 32
-# levels LexQ takes in a request. json.loads reads nesting by recursion: on macOS, in a thread
-# with a 64 KiB stack, Python 3.11 and 3.13 crashed on a body nested 1,000 levels deep instead
-# of raising RecursionError.
-_MAX_READ_NESTING_DEPTH = 256
-
 # An opening or closing bracket, or a string, which can hold brackets. A string with no closing
 # quote runs to the end of the body, which json.loads then refuses. The possessive *+ keeps the
 # regex engine from holding a place to backtrack to for every escape in a string.
@@ -85,11 +79,25 @@ class UnreadableJsonError(ValueError):
     and never quotes the body."""
 
 
+class RefusedShapeError(UnreadableJsonError):
+    """A JSON response body that the client does not read because of its shape. what says why,
+    such as "nests more than 512 levels deep", and the message is "The body", what, and a
+    period."""
+
+    def __init__(self, what: str) -> None:
+        super().__init__(f"The body {what}.")
+        self.what = what
+
+
 class _NotJsonNumber(Exception):
     pass
 
 
 class _OutOfRange(Exception):
+    pass
+
+
+class _TooLong(Exception):
     pass
 
 
@@ -135,51 +143,58 @@ def read(body: bytes) -> Any:
     two decimal places. When an object repeats a key, the last value wins, as in JavaScript's
     JSON.parse. The current decimal context plays no part, and its flags stay as they were.
 
-    Raises UnreadableJsonError when the body is not UTF-8 or not JSON, holds NaN or an
-    infinity, holds a number whose exponent as a Decimal is below decimal.MIN_ETINY or whose
-    adjusted exponent is above decimal.MAX_EMAX, nests more than 256 levels deep, or nests
-    deeper than json.loads can read in the thread it runs in.
+    Raises RefusedShapeError when the body nests more than MAX_RESPONSE_NESTING_DEPTH levels
+    deep, holds a number longer than MAX_RESPONSE_NUMBER_LENGTH characters, or nests deeper
+    than json.loads can read in the thread it runs in. json.loads builds no value past either
+    limit: the depth is counted before it runs, and a number's length before Decimal() reads
+    it. Raises UnreadableJsonError when the body is not UTF-8 or not JSON, holds NaN or an
+    infinity, or holds a number whose exponent as a Decimal is below decimal.MIN_ETINY or whose
+    adjusted exponent is above decimal.MAX_EMAX.
     """
     try:
         text = body.decode("utf-8")
     except UnicodeDecodeError:
-        problem = "The body is not UTF-8."
+        refusal = UnreadableJsonError("The body is not UTF-8.")
     else:
         if _nests_too_deep(text):
-            raise UnreadableJsonError(f"The body nests more than {_MAX_READ_NESTING_DEPTH} levels deep.")
-        number = _read_number if _PURE_DECIMAL else Decimal
+            raise RefusedShapeError(f"nests more than {_contract.MAX_RESPONSE_NESTING_DEPTH} levels deep")
+        number = _read_number if _PURE_DECIMAL else _read_decimal
         try:
             with decimal.localcontext(_READING):
                 return json.loads(text, parse_float=number, parse_int=number, parse_constant=_refuse_constant)
         except json.JSONDecodeError as error:
             # The position alone: when json runs without its C accelerator, some of its messages
             # hold a character of the body.
-            problem = f"The body is not JSON at line {error.lineno}, column {error.colno}."
+            refusal = UnreadableJsonError(f"The body is not JSON at line {error.lineno}, column {error.colno}.")
         except ValueError:
             # Python's own scanner can raise a plain ValueError: on Python 3.11 it does for the
             # escape \u-123.
-            problem = "The body is not JSON."
+            refusal = UnreadableJsonError("The body is not JSON.")
         except _NotJsonNumber as error:
-            problem = f"The body holds {error}, which JSON does not have."
+            refusal = UnreadableJsonError(f"The body holds {error}, which JSON does not have.")
+        except _TooLong:
+            refusal = RefusedShapeError(f"holds a number longer than {_contract.MAX_RESPONSE_NUMBER_LENGTH} characters")
         except (InvalidOperation, _OutOfRange):
-            problem = "The body holds a number out of range."
+            refusal = UnreadableJsonError("The body holds a number out of range.")
         except RecursionError:
-            problem = "The body nests deeper than json.loads can read in this thread."
+            refusal = RefusedShapeError("nests deeper than json.loads can read in this thread")
     # Raised outside the except clauses, so that the error has no __context__: the
     # UnicodeDecodeError and the JSONDecodeError each hold the whole body.
-    raise UnreadableJsonError(problem)
+    raise refusal
 
 
 def _nests_too_deep(text: str) -> bool:
+    """Whether the body nests more than MAX_RESPONSE_NESTING_DEPTH levels deep, counting its
+    outermost brackets as the first level."""
     # A body with no more opening brackets than the limit cannot nest deeper, and counting is
     # far quicker than following strings.
-    if text.count("[") + text.count("{") <= _MAX_READ_NESTING_DEPTH:
+    if text.count("[") + text.count("{") <= _contract.MAX_RESPONSE_NESTING_DEPTH:
         return False
     depth = 0
     for match in _BRACKET_OR_STRING.finditer(text):
         if match.lastgroup == "open":
             depth += 1
-            if depth > _MAX_READ_NESTING_DEPTH:
+            if depth > _contract.MAX_RESPONSE_NESTING_DEPTH:
                 return True
         elif match.lastgroup == "close":
             depth -= 1
@@ -190,11 +205,23 @@ def _refuse_constant(name: str) -> Any:
     raise _NotJsonNumber(name)
 
 
+def _read_decimal(text: str) -> Decimal:
+    """The Decimal a JSON number gives, with the C implementation of decimal. json's scanner hands
+    over the number as the body writes it, so its length counts the sign, the decimal point, and
+    the exponent. Raises _TooLong for a number longer than MAX_RESPONSE_NUMBER_LENGTH, before
+    Decimal() reads it."""
+    if len(text) > _contract.MAX_RESPONSE_NUMBER_LENGTH:
+        raise _TooLong
+    return Decimal(text)
+
+
 def _read_number(text: str) -> Decimal:
     """The Decimal that the C implementation's Decimal() makes of a JSON number, made with the
-    pure-Python implementation. Raises _OutOfRange where the C implementation raises
-    InvalidOperation: for a number whose exponent as a Decimal is below decimal.MIN_ETINY or
-    whose adjusted exponent is above decimal.MAX_EMAX."""
+    pure-Python implementation. Raises _TooLong as _read_decimal does, and _OutOfRange where the
+    C implementation raises InvalidOperation: for a number whose exponent as a Decimal is below
+    decimal.MIN_ETINY or whose adjusted exponent is above decimal.MAX_EMAX."""
+    if len(text) > _contract.MAX_RESPONSE_NUMBER_LENGTH:
+        raise _TooLong
     if len(text) <= _IN_RANGE_LENGTH:
         return Decimal(text)
     match = _JSON_NUMBER.fullmatch(text)
