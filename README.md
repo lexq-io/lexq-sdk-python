@@ -52,7 +52,7 @@ from decimal import Decimal
 
 import lexq
 
-# Create one client and share it: the circuit breaker belongs to it.
+# Create one client and share it: its circuit breaker and connections belong to it.
 client = lexq.LexqClient(os.environ["LEXQ_API_KEY"])
 
 amount = Decimal("150000")
@@ -166,8 +166,13 @@ facts or the contexts, the message names it by its key path, such as `facts.item
 instead of quoting it. The package logs nothing itself.
 
 `execute` waits, and runs the fallback in the calling thread. One client is safe to call
-from many threads at once, and those calls share its circuit breaker. The signatures of
-`LexqClient` and `execute` list every option and its default.
+from many threads at once, and those calls share its circuit breaker and its connections.
+The client keeps a connection open after an answer and sends a later call on it, which
+saves the time a new connection takes. It sends nothing on a connection that has gone
+unused for 30 seconds, or for half the time that the answer's `Keep-Alive` header gives
+when that is shorter. A server that starts its workers by forking can create the client
+before it forks: a worker never sends on a connection that another process kept. The
+signatures of `LexqClient` and `execute` list every option and its default.
 
 ## Development
 
@@ -186,7 +191,9 @@ python -m unittest discover -s tests
 ```
 
 The tests import the installed package, so build and install it again after a change to
-`src/`. To check that mypy and pyright report a call without a fallback, run
+`src/`. The HTTPS tests also need the `openssl` command: each time they run, they make a
+test certificate authority and a certificate for `localhost` with it, so that no key is
+kept in the repository. To check that mypy and pyright report a call without a fallback, run
 `python -m pip install --no-deps -r requirements/typecheck.txt` and then
 `python scripts/check_types.py` in the same environment. To write
 `src/lexq/_contract.py` again from `spec/values.json` and the version in `pyproject.toml`,

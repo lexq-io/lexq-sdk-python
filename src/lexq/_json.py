@@ -80,12 +80,12 @@ class UnreadableJsonError(ValueError):
 
 
 class RefusedShapeError(UnreadableJsonError):
-    """A JSON response body that the client does not read because of its shape. what says why,
-    such as "nests more than 512 levels deep", and the message is "The body", what, and a
-    period."""
+    """A JSON response body that the client does not read because of its shape. what names what
+    it refused as the client's error message does after "with", such as "a body nested deeper
+    than 512 levels", and the message is "Refused", what, and a period."""
 
     def __init__(self, what: str) -> None:
-        super().__init__(f"The body {what}.")
+        super().__init__(f"Refused {what}.")
         self.what = what
 
 
@@ -157,7 +157,7 @@ def read(body: bytes) -> Any:
         refusal = UnreadableJsonError("The body is not UTF-8.")
     else:
         if _nests_too_deep(text):
-            raise RefusedShapeError(f"nests more than {_contract.MAX_RESPONSE_NESTING_DEPTH} levels deep")
+            raise RefusedShapeError(f"a body nested deeper than {_contract.MAX_RESPONSE_NESTING_DEPTH} levels")
         number = _read_number if _PURE_DECIMAL else _read_decimal
         try:
             with decimal.localcontext(_READING):
@@ -173,11 +173,11 @@ def read(body: bytes) -> Any:
         except _NotJsonNumber as error:
             refusal = UnreadableJsonError(f"The body holds {error}, which JSON does not have.")
         except _TooLong:
-            refusal = RefusedShapeError(f"holds a number longer than {_contract.MAX_RESPONSE_NUMBER_LENGTH} characters")
+            refusal = RefusedShapeError(f"a number longer than {_contract.MAX_RESPONSE_NUMBER_LENGTH} characters")
         except (InvalidOperation, _OutOfRange):
             refusal = UnreadableJsonError("The body holds a number out of range.")
         except RecursionError:
-            refusal = RefusedShapeError("nests deeper than json.loads can read in this thread")
+            refusal = RefusedShapeError("a body that nests deeper than json.loads can read in this thread")
     # Raised outside the except clauses, so that the error has no __context__: the
     # UnicodeDecodeError and the JSONDecodeError each hold the whole body.
     raise refusal

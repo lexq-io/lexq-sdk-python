@@ -41,7 +41,9 @@ contract tests, and the values in `src/lexq/_contract.py`, which is generated fr
   files, and the pull request that adds it says why it is needed.
   `requirements/build.txt` holds the tools that build the package and the packages they
   need, and `requirements/typecheck.txt` the type checkers that `scripts/check_types.py`
-  runs and the packages they need.
+  runs and the packages they need. The one tool outside those files is the system's
+  `openssl` command, which pip cannot install and which the HTTPS tests run to make a test
+  certificate authority.
 - Errors and logging follow [Errors](spec/SPEC.md#errors) in the specification.
 - Publish only from a tag. Raise `version` in `pyproject.toml` inside the pull request,
   where a reviewer sees it beside the change that justifies it, and run

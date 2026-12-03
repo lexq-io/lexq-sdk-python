@@ -6,6 +6,7 @@ responder's. Each request is recorded with its method, path, headers, body, and 
 
 import json
 import socket
+import ssl
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -89,28 +90,46 @@ Responder = Callable[["_Handler"], None]
 
 
 class FakeLexq:
-    """Answers each request with the next responder, on 127.0.0.1 and a free port."""
+    """Answers each request with the next responder, on 127.0.0.1 and a free port.
 
-    def __init__(self, *responders: Responder) -> None:
+    By default it answers in HTTP/1.0 and closes each connection after its answer, so each
+    attempt opens its own connection. With keep_alive, it answers in HTTP/1.1 and keeps a
+    connection open after an answer that has a Content-Length, as LexQ does, and responders go
+    by the order requests arrive in. With tls, it serves TLS with that context at
+    https://localhost, and keeps connections open too.
+    """
+
+    def __init__(self, *responders: Responder, keep_alive: bool = False, tls: ssl.SSLContext | None = None) -> None:
         if not responders:
             raise ValueError("give at least one responder")
         self.received: list[Received] = []
         self._responders = responders
         self._lock = threading.Lock()
+        self._by_request = keep_alive or tls is not None
+        self._tls = tls is not None
         self.closed = threading.Event()
         fake = self
 
         class Handler(_Handler):
+            protocol_version = "HTTP/1.1" if fake._by_request else "HTTP/1.0"
+
             def do_POST(self) -> None:
                 fake._answer(self)
 
-        self._server = _Server(("127.0.0.1", 0), Handler)
+        self._server = _Server(("127.0.0.1", 0), Handler, tls)
         # shutdown() waits for the loop to look again, every half second by default.
         threading.Thread(target=self._server.serve_forever, args=(0.01,), daemon=True).start()
 
     @property
     def base_url(self) -> str:
+        if self._tls:
+            return f"https://localhost:{self._server.server_address[1]}"
         return f"http://127.0.0.1:{self._server.server_address[1]}"
+
+    @property
+    def connections(self) -> int:
+        """How many connections the server has accepted."""
+        return self._server.accepted
 
     def close(self) -> None:
         self.closed.set()
@@ -130,7 +149,10 @@ class FakeLexq:
         for name, value in handler.headers.items():
             headers.setdefault(name.lower(), value)
         with self._lock:
-            index = min(self._server.order.pop(id(handler.request)), len(self._responders) - 1)
+            if self._by_request:
+                index = min(len(self.received), len(self._responders) - 1)
+            else:
+                index = min(self._server.order.pop(id(handler.request)), len(self._responders) - 1)
             self.received.append(Received(handler.command, handler.path, headers, body, time.monotonic()))
         handler.fake = self
         handler.body = body
@@ -142,18 +164,31 @@ class _Server(ThreadingHTTPServer):
     # The default of 5 makes the system reset connections that many threads open at once.
     request_queue_size = 128
 
-    def __init__(self, address: Any, handler: Any) -> None:
+    def __init__(self, address: Any, handler: Any, tls: ssl.SSLContext | None = None) -> None:
         super().__init__(address, handler)
         self.accepted = 0
         self.order: dict[int, int] = {}
+        self.tls = tls
 
     def process_request(self, request: Any, client_address: Any) -> None:
-        # Responders go by the order connections arrive in, which the one thread that accepts
-        # them sees, not by the order their handlers happen to run. Each attempt opens its own
-        # connection.
+        # Without keep_alive, responders go by the order connections arrive in, which the one
+        # thread that accepts them sees, not by the order their handlers happen to run. Each
+        # attempt then opens its own connection.
         self.order[id(request)] = self.accepted
         self.accepted += 1
         super().process_request(request, client_address)
+
+    def finish_request(self, request: Any, client_address: Any) -> None:
+        if self.tls is None:
+            super().finish_request(request, client_address)
+            return
+        # The handshake runs in the thread that serves the connection, so a client that refuses
+        # the certificate holds up no other.
+        secured = self.tls.wrap_socket(request, server_side=True)
+        try:
+            super().finish_request(secured, client_address)
+        finally:
+            secured.close()
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         # A responder that drops the connection, or a client that gives up on a slow answer,
