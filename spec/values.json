@@ -38,6 +38,10 @@
       "httpStatus": 400
     },
     {
+      "code": "C-004",
+      "httpStatus": 500
+    },
+    {
       "code": "C-005",
       "httpStatus": 400
     },
@@ -132,8 +136,11 @@
     "breakerThreshold": 5,
     "breakerCooldownMs": 10000,
     "maxResponseBytes": 16777216,
+    "maxResponseNestingDepth": 512,
+    "maxResponseNumberLength": 10000,
     "maxMessageLength": 1000,
     "maxKeyPathLength": 300,
-    "maxErrorCodeLength": 32
+    "maxErrorCodeLength": 32,
+    "maxTraceIdLength": 64
   }
 }

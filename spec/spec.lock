@@ -1,13 +1,13 @@
 {
   "note": "Written by the sync script of the LexQ SDK specification. SPEC.md and values.json in this directory are unchanged copies of the version below, with the SHA-256 of each. Do not edit them or this file.",
-  "version": "v0.1.2",
-  "commit": "8c7095ae62963fd32a1482171f4aeaf21bb3c4f6",
+  "version": "v0.2.0",
+  "commit": "6be7027cd917a6d7285585ff92f91eb9d31da0ed",
   "files": {
     "SPEC.md": {
-      "sha256": "321a84ed6939517c0d1f8a227832dd4067e58b08c869405db38e8cd0b9ac6596"
+      "sha256": "52b0ad091dea0cbaa874eb1379e698755dcf4b3f41ac4e4a063271d8acabafcc"
     },
     "values.json": {
-      "sha256": "1778876c050a111ed9f68402f1eb8b4d0b31e80060e32552ce90fc76a05412dd"
+      "sha256": "363eb9d033397f4179d2c6847e3025bb2d0bbcd55798ff36bcc5f10ddb9e0904"
     }
   }
 }

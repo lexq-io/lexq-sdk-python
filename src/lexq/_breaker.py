@@ -44,8 +44,8 @@ class Breaker:
 
     def counted(self, ticket: Ticket) -> None:
         """The call ended with the fallback because the deadline ran out, or its last attempt
-        timed out, could not connect, lost its connection, got a reply that is not HTTP, or got a
-        5xx other than P-003."""
+        timed out, could not connect, lost its connection, got back something other than an HTTP
+        answer the client can read, or got a 5xx other than P-003."""
         with self._lock:
             if ticket.trial:
                 self._trial_running = False

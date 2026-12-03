@@ -1,6 +1,6 @@
 """Writes src/lexq/_contract.py from spec/values.json, the values of the version of the LexQ
-SDK specification that spec/spec.lock records. Run it from the repository root, or pass the
-root as the last argument:
+SDK specification that spec/spec.lock records, and from the version in pyproject.toml. Run it
+from the repository root, or pass the root as the last argument:
 
     python scripts/generate_contract.py [repository root]
     python scripts/generate_contract.py --check [repository root]
@@ -10,8 +10,8 @@ that file is missing or is not, byte for byte, what the first command would writ
 file is there but differs, it also prints the difference. Both fail unless spec/values.json
 is strict JSON and holds every constant, default, and error code that the tables below name,
 each in the form the tables need. Both also fail when spec/values.json holds a default that
-DEFAULTS leaves out, or when its backoff does not have one range for each attempt after the
-first.
+DEFAULTS leaves out, when its backoff does not have one range for each attempt after the
+first, or when pyproject.toml has no version in VERSION_FORM.
 """
 
 import difflib
@@ -19,10 +19,12 @@ import json
 import re
 import sys
 import textwrap
+import tomllib
 from pathlib import Path
 from typing import Any, NoReturn
 
 VALUES = "spec/values.json"
+PYPROJECT = "pyproject.toml"
 TARGET = "src/lexq/_contract.py"
 USAGE = "Usage: python scripts/generate_contract.py [--check] [repository root]"
 
@@ -69,6 +71,17 @@ DEFAULTS = {
         " milliseconds.",
     ),
     "maxResponseBytes": ("int", "The largest response body the client reads, in bytes."),
+    "maxResponseNestingDepth": (
+        "int",
+        "How many levels of objects and lists a response body may nest, counting the body's"
+        " outermost braces. A deeper body is a failure that keeps its status.",
+    ),
+    "maxResponseNumberLength": (
+        "int",
+        "The longest number a response body may hold, in characters as the body writes it,"
+        " its sign, decimal point, and exponent included. A body with a longer number is a"
+        " failure that keeps its status.",
+    ),
     "maxMessageLength": (
         "int",
         "The longest part of LexQ's message that an error message keeps, in UTF-16 code"
@@ -81,6 +94,10 @@ DEFAULTS = {
     "maxErrorCodeLength": (
         "int",
         "The longest errorCode that an error keeps, in characters.",
+    ),
+    "maxTraceIdLength": (
+        "int",
+        "The longest trace ID of a failed execution that an error keeps, in characters.",
     ),
 }
 
@@ -97,6 +114,10 @@ KINDS = {
 CODE = re.compile(r"\b[A-Z]{1,4}-\d{3}\b")
 CODE_WITH_STATUS = re.compile(r"\{([A-Z]{1,4}-\d{3})\}")
 
+# The characters a version in pyproject.toml may hold: those of a PEP 440 version, every one of
+# which a User-Agent header can carry.
+VERSION_FORM = re.compile(r"[0-9A-Za-z.!+_-]+")
+
 
 def main(args: list[str]) -> None:
     check = "--check" in args
@@ -104,13 +125,14 @@ def main(args: list[str]) -> None:
     if len(rest) > 1 or any(arg.startswith("-") for arg in rest):
         fail([USAGE])
     root = Path(rest[0] if rest else ".")
-    rendered = render(*read(root / VALUES))
+    version = read_version(root / PYPROJECT)
+    rendered = render(*read(root / VALUES), version)
     target = root / TARGET
-    summary = f"LexQ constants: {len(CONSTANTS)}, defaults: {len(DEFAULTS)}."
+    summary = f"LexQ constants: {len(CONSTANTS)}, defaults: {len(DEFAULTS)}, package version: {version}."
     if not check:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(rendered, encoding="utf-8", newline="\n")
-        print(f"Wrote {TARGET} from {VALUES}: {summary}")
+        print(f"Wrote {TARGET} from {VALUES} and {PYPROJECT}: {summary}")
         return
     try:
         current = target.read_bytes()
@@ -125,13 +147,34 @@ def main(args: list[str]) -> None:
         )
         fail(
             [
-                f"{TARGET} does not match {VALUES}. It was edited by hand, or not written again"
-                " after spec/values.json or this script changed. Run"
-                " python scripts/generate_contract.py to write it.",
+                f"{TARGET} does not match {VALUES} and {PYPROJECT}. It was edited by hand, or not"
+                " written again after spec/values.json, the version in pyproject.toml, or this"
+                " script changed. Run python scripts/generate_contract.py to write it.",
                 "".join(difference).rstrip("\n"),
             ]
         )
-    print(f"{TARGET} matches {VALUES}: {summary}")
+    print(f"{TARGET} matches {VALUES} and {PYPROJECT}: {summary}")
+
+
+def read_version(path: Path) -> str:
+    """The version in pyproject.toml, after checking that it is in VERSION_FORM."""
+    try:
+        with path.open("rb") as file:
+            document = tomllib.load(file)
+    except FileNotFoundError:
+        fail([f"{PYPROJECT} is missing."])
+    except tomllib.TOMLDecodeError as error:
+        fail([f"{PYPROJECT} is not valid TOML: {error}"])
+    project = document.get("project")
+    version = project.get("version") if isinstance(project, dict) else None
+    if not isinstance(version, str) or not VERSION_FORM.fullmatch(version):
+        fail(
+            [
+                f"{PYPROJECT} has no version in [project] made only of ASCII letters, digits,"
+                " and the characters . ! + _ -"
+            ]
+        )
+    return version
 
 
 def read(path: Path) -> tuple[dict[str, Any], dict[str, Any], dict[str, int]]:
@@ -195,10 +238,14 @@ def missing_codes(what: str, doc: str, statuses: dict[str, int]) -> list[str]:
     ]
 
 
-def render(constants: dict[str, Any], defaults: dict[str, Any], statuses: dict[str, int]) -> str:
+def render(
+    constants: dict[str, Any], defaults: dict[str, Any], statuses: dict[str, int], version: str
+) -> str:
     lines = [
-        "# Generated by scripts/generate_contract.py from spec/values.json. Do not edit.",
-        '"""The values of the LexQ SDK specification that the client uses."""',
+        "# Generated by scripts/generate_contract.py from spec/values.json and pyproject.toml.",
+        "# Do not edit.",
+        '"""The values of the LexQ SDK specification that the client uses, and the version of this',
+        'package."""',
         "",
         "from typing import Final, NamedTuple",
         "",
@@ -218,6 +265,12 @@ def render(constants: dict[str, Any], defaults: dict[str, Any], statuses: dict[s
             *comment(doc, statuses),
             f"{upper_snake(key)}: Final[{KINDS[kind][0]}] = {literal(kind, defaults[key])}",
         ]
+    lines += [
+        "",
+        "# The version in pyproject.toml, which the client sends in its User-Agent.",
+        # VERSION_FORM leaves only characters that json.dumps writes as a Python string literal too.
+        f"PACKAGE_VERSION: Final[str] = {json.dumps(version)}",
+    ]
     return "\n".join(lines) + "\n"
 
 

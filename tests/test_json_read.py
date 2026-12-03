@@ -11,15 +11,19 @@ from decimal import Decimal
 from typing import Any
 from unittest import mock
 
-from lexq import _json
+from lexq import _contract, _json
 
 
 # The message for a body that is not JSON: the position and nothing from the body.
 NOT_JSON = r"^The body is not JSON at line \d+, column \d+\.$"
 
 # The deepest body read, and the message for one nested deeper.
-DEEPEST = 256
-TOO_DEEP = "The body nests more than 256 levels deep."
+DEEPEST = _contract.MAX_RESPONSE_NESTING_DEPTH
+TOO_DEEP = f"The body nests more than {DEEPEST} levels deep."
+
+# The longest number read, and the message for a longer one.
+LONGEST = _contract.MAX_RESPONSE_NUMBER_LENGTH
+TOO_LONG = f"The body holds a number longer than {LONGEST} characters."
 
 # The message for a number that the C implementation of decimal cannot hold.
 OUT_OF_RANGE = "The body holds a number out of range."
@@ -179,14 +183,18 @@ class ReadTest(unittest.TestCase):
             self.assertEqual(self.refusal(b"1e1000000000000000000"), OUT_OF_RANGE)
             self.assertFalse(context.flags[decimal.InvalidOperation])
 
-    def test_reads_256_levels_and_refuses_one_more_before_parsing(self) -> None:
+    def test_reads_512_levels_and_refuses_one_more_before_parsing(self) -> None:
+        self.assertEqual(DEEPEST, 512)
         for opening, closing in (("[", "]"), ('{"a":', "}")):
             with self.subTest(opening=opening):
                 deepest = opening * DEEPEST + "null" + closing * DEEPEST
                 self.assertEqual(json.dumps(read(deepest), separators=(",", ":")), deepest)
                 too_deep = opening * (DEEPEST + 1) + "null" + closing * (DEEPEST + 1)
                 self.assertEqual(self.refusal(too_deep.encode("utf-8")), TOO_DEEP)
-        # 256 levels with more than 256 opening brackets, so read follows every bracket.
+                with mock.patch("json.loads") as loads, self.assertRaises(_json.RefusedShapeError):
+                    _json.read(too_deep.encode("utf-8"))
+                loads.assert_not_called()
+        # 512 levels with more than 512 opening brackets, so read follows every bracket.
         wide = "[" * DEEPEST + "null" + "]" * (DEEPEST - 1) + ",[]]"
         self.assertEqual(json.dumps(read(wide), separators=(",", ":")), wide)
         # Brackets in a string do not count, even after an escaped quote, and a string with no
@@ -195,6 +203,30 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(read('["' + brackets + '"]'), [brackets])
         self.assertEqual(read('["\\"' + brackets + '"]'), ['"' + brackets])
         self.assertRegex(self.refusal(('["' + brackets).encode("utf-8")), NOT_JSON)
+
+    def test_reads_a_number_as_long_as_the_limit_and_refuses_a_longer_one_before_decimal_reads_it(self) -> None:
+        self.assertEqual(LONGEST, 10_000)
+        # The length counts the sign, the decimal point, and the exponent. Each shape gives a
+        # number n characters long and the parts of its Decimal, written out because the
+        # pure-Python Decimal() refuses more than 4,300 digits by default.
+        shapes = {
+            "digits": lambda n: ("9" * n, (0, (9,) * n, 0)),
+            "sign": lambda n: ("-" + "9" * (n - 1), (1, (9,) * (n - 1), 0)),
+            "point": lambda n: ("-1." + "5" * (n - 3), (1, (1,) + (5,) * (n - 3), 3 - n)),
+            "exponent": lambda n: ("-1." + "5" * (n - 7) + "e+10", (1, (1,) + (5,) * (n - 7), 17 - n)),
+        }
+        for name, shape in shapes.items():
+            with self.subTest(name):
+                longest, parts = shape(LONGEST)
+                self.assertEqual(len(longest), LONGEST)
+                self.assertEqual(read('{"a":[' + longest + "]}")["a"][0].as_tuple(), parts)
+                too_long, _ = shape(LONGEST + 1)
+                self.assertEqual(self.refusal(('{"a":[' + too_long + "]}").encode("utf-8")), TOO_LONG)
+        made: list[str] = []
+        with mock.patch.object(_json, "Decimal", side_effect=lambda text: made.append(text) or Decimal(text)):
+            with self.assertRaises(_json.RefusedShapeError):
+                read("[1," + "9" * (LONGEST + 1) + "]")
+        self.assertNotIn("9" * (LONGEST + 1), made)
 
     def test_counting_the_depth_holds_no_memory_for_each_escape(self) -> None:
         # More opening brackets than the limit make read follow every string to count the depth.

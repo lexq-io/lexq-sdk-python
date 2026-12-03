@@ -128,7 +128,7 @@ class DeadlineTest(unittest.TestCase):
             result, took = timed(fake, attempt_timeout=0.1, deadline=10)
         self.assertEqual(result.error.reason, "timeout")
         self.assertEqual(str(result.error), "LexQ did not answer within the 100 ms attempt timeout")
-        self.assertEqual([a.outcome for a in result.error.attempts], ["timeout"] * _contract.MAX_ATTEMPTS)
+        self.assertEqual([a.outcome for a in result.error.attempts], ["timeout", "timeout"])
         self.assertIsNone(result.error.status)
 
     def test_the_deadline_covers_the_attempts_to_reach_lexq_not_the_fallback(self) -> None:

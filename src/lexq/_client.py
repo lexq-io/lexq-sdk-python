@@ -19,6 +19,8 @@ from ._result import DecisionResult, FallbackResult, NotADecision, decision
 T = TypeVar("T")
 
 _API_PATH = "/api/v1/execution/groups/"
+# The repository name, a slash, and the version of this package.
+_USER_AGENT = "lexq-sdk-python/" + _contract.PACKAGE_VERSION
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 # Where the API key would reach every user, by sys.platform.
 _REFUSED_PLATFORMS = {
@@ -35,6 +37,8 @@ _SURROGATE = re.compile("[\U0000d800-\U0000dfff]")
 # LexQ's codes look like P-015 or I-002. A value that is not a short token, such as text with a
 # line break, is not kept as a code.
 _ERROR_CODE = re.compile("[A-Za-z0-9_-]{1,%d}" % _contract.MAX_ERROR_CODE_LENGTH)
+# LexQ's trace IDs are UUIDs. As with a code, a value that is not a short token is not kept.
+_TRACE_ID = re.compile("[A-Za-z0-9_-]{1,%d}" % _contract.MAX_TRACE_ID_LENGTH)
 # What a base URL can hold. http.client refuses the rest in a request line.
 _URL = re.compile("[\x21-\x7e]+")
 
@@ -215,10 +219,13 @@ class LexqClient:
             "Accept": "application/json",
             "Content-Type": "application/json",
             "Idempotency-Key": key,
+            "User-Agent": _USER_AGENT,
             "x-api-key": self._api_key,
         }
         attempts: list[Attempt] = []
         ends_at = time.monotonic() + limit
+        # Whether the call has already resent an attempt that LexQ may have run.
+        used_the_one_retry = False
         while True:
             started = time.monotonic()
             left = ends_at - started
@@ -251,27 +258,32 @@ class LexqClient:
                 read = _read(answer)
                 if isinstance(read, DecisionResult):
                     return read
-                status, error_code, message = read
+                status, error_code, trace_id, message = read
                 retry_after = answer.headers.get("retry-after")
                 attempts.append(Attempt("response", status, error_code, time.monotonic() - started))
                 failure = LexqError(
                     message, reason="response", status=status, error_code=error_code,
-                    attempts=tuple(attempts), idempotency_key=key,
+                    attempts=tuple(attempts), idempotency_key=key, trace_id=trace_id,
                 )
             if not retrying or len(attempts) >= _contract.MAX_ATTEMPTS:
                 return failure
-            wait = _retry.wait(status, error_code, retry_after, len(attempts), self._now(), self._uniform)
+            wait = _retry.wait(
+                status, error_code, retry_after, len(attempts), self._now(), self._uniform, used_the_one_retry
+            )
             if wait is None or wait >= ends_at - time.monotonic():
                 return failure
+            if _retry.may_have_run(status, error_code):
+                used_the_one_retry = True
             self._sleep(wait)
 
 
 class _Answered(NamedTuple):
-    """An answer that is not a decision: its status, the errorCode the client keeps, and the
-    error message."""
+    """An answer that is not a decision: its status, the errorCode and the trace ID the client
+    keeps, and the error message."""
 
     status: int
     error_code: str | None
+    trace_id: str | None
     message: str
 
 
@@ -280,35 +292,44 @@ def _read(answer: _http.Answer) -> DecisionResult | _Answered:
     status = answer.status
     redirect = 300 <= status < 400
     if answer.body is None:
-        return _Answered(status, None, _said(status, None, _REDIRECT if redirect else _TOO_LARGE, None))
+        return _Answered(status, None, None, _said(status, None, _REDIRECT if redirect else _TOO_LARGE, None))
     try:
         value = _json.read(answer.body)
+    except _json.RefusedShapeError as refused:
+        problem = _REDIRECT if redirect else f" with a body that {refused.what}"
+        return _Answered(status, None, None, _said(status, None, problem, None))
     except _json.UnreadableJsonError:
         # A load balancer's error page or a wrong host's 404 is HTML.
-        return _Answered(status, None, _said(status, None, _REDIRECT if redirect else _NOT_JSON, None))
+        return _Answered(status, None, None, _said(status, None, _REDIRECT if redirect else _NOT_JSON, None))
     if not isinstance(value, dict):
-        return _Answered(status, None, _said(status, None, _REDIRECT if redirect else _NOT_AN_OBJECT, None))
+        return _Answered(status, None, None, _said(status, None, _REDIRECT if redirect else _NOT_AN_OBJECT, None))
     code = value.get("errorCode")
     error_code = code if isinstance(code, str) and _ERROR_CODE.fullmatch(code) else None
+    data = value.get("data")
+    # Only an answer that reports a failure carries the trace ID of a failed execution.
+    trace = data.get("traceId") if value.get("result") == "ERROR" and isinstance(data, dict) else None
+    trace_id = trace if isinstance(trace, str) and _TRACE_ID.fullmatch(trace) else None
     text = value.get("message")
     message = text if isinstance(text, str) else None
+
+    def answered(problem: str) -> _Answered:
+        return _Answered(status, error_code, trace_id, _said(status, error_code, problem, message))
+
     if redirect:
-        return _Answered(status, error_code, _said(status, error_code, _REDIRECT, message))
+        return answered(_REDIRECT)
     succeeded = 200 <= status < 300
     if value.get("result") == "SUCCESS":
         if not succeeded:
-            return _Answered(status, error_code, _said(status, error_code, _SUCCESS_WITHOUT_2XX, message))
-        data = value.get("data")
+            return answered(_SUCCESS_WITHOUT_2XX)
         if not isinstance(data, dict):
-            return _Answered(status, error_code, _said(status, error_code, _SUCCESS_WITHOUT_DATA, message))
+            return answered(_SUCCESS_WITHOUT_DATA)
         try:
             return decision(data)
         except NotADecision as problem:
-            said = _said(status, error_code, f" with result SUCCESS but a decision {problem}", message)
-            return _Answered(status, error_code, said)
+            return answered(f" with result SUCCESS but a decision {problem}")
     if succeeded:
-        return _Answered(status, error_code, _said(status, error_code, _NO_SUCCESS, message))
-    return _Answered(status, error_code, _said(status, error_code, "", message))
+        return answered(_NO_SUCCESS)
+    return answered("")
 
 
 def _said(status: int, error_code: str | None, problem: str, message: str | None) -> str:
@@ -337,9 +358,8 @@ def _record(breaker: Breaker, ticket: Ticket, ending: DecisionResult | LexqError
 
 
 def _counted(error: LexqError) -> bool:
-    """Whether the call adds one to the breaker's count: the deadline ran out, or the last attempt
-    timed out, could not connect, lost its connection, got a reply that is not HTTP, or got a 5xx
-    other than P-003."""
+    """Whether the call adds one to the breaker's count: it ended as a deadline, timeout, or
+    connection failure, or on a 5xx other than P-003."""
     if error.reason in ("deadline", "timeout", "connection"):
         return True
     return error.status is not None and 500 <= error.status < 600 and error.error_code != _retry.ACTION_FAILED
