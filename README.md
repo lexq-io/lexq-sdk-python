@@ -1,11 +1,14 @@
 # LexQ Python SDK
 
-The Python client for the [LexQ](https://lexq.io) execution API, to be published on PyPI.
-It needs Python 3.11 or later and nothing outside Python's standard library.
+The Python client for the [LexQ](https://lexq.io) execution API. It needs Python 3.11 or
+later and nothing outside Python's standard library.
 
-**In development. There is nothing to install yet.** Until the first release, the
-[Execution API reference](https://docs.lexq.io/api/execution) shows how to call the API,
-and
+```sh
+python -m pip install lexq
+```
+
+The [Execution API reference](https://docs.lexq.io/api/execution) describes the API this
+package calls, and
 [When LexQ Is Slow or Unavailable](https://docs.lexq.io/api/execution#when-lexq-is-slow-or-unavailable)
 covers what to do when a call fails.
 
@@ -31,9 +34,11 @@ returns the decision. This package makes that call, with four safeguards:
 - Every call requires a fallback, which returns the value your service uses when the call
   fails.
 
-[spec/SPEC.md](spec/SPEC.md) spells out each safeguard and how the package reads
-LexQ's responses. It is an unchanged copy of one version of the LexQ SDK specification.
-[CONTRACT.md](CONTRACT.md) says which version that is, where the package does not yet do
+[spec/SPEC.md](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.0/spec/SPEC.md) spells
+out each safeguard and how the package reads LexQ's responses. It is an unchanged copy of
+one version of the LexQ SDK specification.
+[CONTRACT.md](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.0/CONTRACT.md) says which
+version that is, where the package does not yet do
 what that version says, and how the specification maps onto Python.
 
 ## Usage
@@ -44,7 +49,9 @@ later, where the API key would reach every user of the page or the app. Keep it 
 desktop app, or any other app that runs on its users' own machines, and out of a mobile
 app built with Python 3.11 or 3.12, for the same reason. The client can start there,
 because it cannot always tell such an app from a server. The item "Where the client
-starts" in [CONTRACT.md](CONTRACT.md#not-followed-yet) says more.
+starts" in
+[CONTRACT.md](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.0/CONTRACT.md#not-followed-yet)
+says more.
 
 ```python
 import os
@@ -109,7 +116,9 @@ and the exponent LexQ wrote, so `1.50` stays `Decimal('1.50')`. `total_processin
 is an `int`. Compare two numbers with `==`, which compares by value:
 `Decimal('20') == Decimal('20.0')` is `True`. To send an exact amount, pass a `Decimal`. A
 `float` goes out as `repr()` writes it, so `0.1` goes out as `0.1` and `0.0000001` as
-`1e-07`. [CONTRACT.md](CONTRACT.md#language-mapping) gives the text for every number type
+`1e-07`.
+[CONTRACT.md](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.0/CONTRACT.md#language-mapping)
+gives the text for every number type
 and lists the values the client refuses to send. A string such as `"150000"` stays a
 string, and when an enabled rule reads a fact registered as NUMBER, LexQ can answer it
 with `400` (`P-060`).
@@ -206,12 +215,14 @@ tools, mainly Claude Code. I decide each change, read every commit and diff befo
 push it, and merge every pull request myself. Dependabot pushes its own branches to
 propose new versions of the CI actions and of the packages pinned under `requirements/`,
 and I read those changes before I merge them.
-The rules for changing the package are in [CONTRIBUTING.md](CONTRIBUTING.md).
+The rules for changing the package are in
+[CONTRIBUTING.md](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.0/CONTRIBUTING.md).
 
 ## Security
 
-Report a vulnerability privately, as described in [SECURITY.md](SECURITY.md).
+Report a vulnerability privately, as described in
+[SECURITY.md](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.0/SECURITY.md).
 
 ## License
 
-[Apache-2.0](LICENSE)
+[Apache-2.0](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.0/LICENSE)

@@ -7,7 +7,7 @@ build-backend = "flit_core.buildapi"
 
 [project]
 name = "lexq"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "The Python client for the LexQ execution API."
 readme = "README.md"
 license = "Apache-2.0"

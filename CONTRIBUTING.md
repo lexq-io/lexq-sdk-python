@@ -2,9 +2,10 @@
 
 These rules cover every change to this repository. What the package must do is in the
 LexQ SDK specification, copied into [spec/SPEC.md](spec/SPEC.md), and how it does that
-in Python is in [CONTRACT.md](CONTRACT.md). So far the package holds the client, its
-contract tests, and the values in `src/lexq/_contract.py`, which is generated from
-`spec/values.json` and `pyproject.toml`. The release workflow comes in a later change.
+in Python is in [CONTRACT.md](CONTRACT.md). The repository holds the client, its contract
+tests, and the values in `src/lexq/_contract.py`, which is generated from
+`spec/values.json` and `pyproject.toml`. `.github/workflows/release.yml` uploads a tagged
+version to PyPI.
 
 - No test calls LexQ, and a test that needs a server uses a fake one. A change to how a
   call is sent or read also gets one real call against a live tenant before it lands.
@@ -48,11 +49,17 @@ contract tests, and the values in `src/lexq/_contract.py`, which is generated fr
 - Publish only from a tag. Raise `version` in `pyproject.toml` inside the pull request,
   where a reviewer sees it beside the change that justifies it, and run
   `scripts/generate_contract.py`, which copies it into `src/lexq/_contract.py` for the
-  `User-Agent` the client sends. After the merge, push
-  the matching `v<version>` tag. CI builds that version and uploads it to PyPI as a
-  trusted publisher once a maintainer approves the upload. Never upload a build by
-  hand. PyPI never accepts a file name twice, even after the file is deleted, so a
-  mistake is fixed only by releasing another version.
+  `User-Agent` the client sends. Point the README's links to this repository's files at
+  the new tag too, because PyPI shows each version's README as that version's page.
+  After the merge, once CI has passed on the commit that the merge adds to main, push
+  the matching `v<version>` tag on that commit. The release workflow checks that CI
+  passed on the tagged commit, that main holds it, and that the tag names the version in
+  `pyproject.toml`. It then builds and tests that version and uploads it to PyPI as a
+  trusted publisher once a maintainer approves the run in the `pypi` environment.
+  Approve a run only for a tag you pushed, and only after its build job shows that the
+  three checks passed. Never upload a build by hand. PyPI never accepts a file name
+  twice, even after the file is deleted, so a mistake is fixed only by releasing another
+  version.
 - Pick the version number by what breaks. A change is breaking when a call that used
   to work now fails or does something else. That includes removing or renaming an
   option, changing its type, making an optional argument required, narrowing the

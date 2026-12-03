@@ -72,4 +72,4 @@ MAX_ERROR_CODE_LENGTH: Final[int] = 32
 MAX_TRACE_ID_LENGTH: Final[int] = 64
 
 # The version in pyproject.toml, which the client sends in its User-Agent.
-PACKAGE_VERSION: Final[str] = "0.1.0.dev0"
+PACKAGE_VERSION: Final[str] = "0.1.0"

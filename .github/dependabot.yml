@@ -1,6 +1,10 @@
 # Actions are pinned to commit SHAs, and the packages under requirements/ and in
-# pyproject.toml to exact versions, so none of them changes on its own. Dependabot
-# proposes new versions as pull requests.
+# pyproject.toml to exact versions, so none of them changes on its own. That pins
+# their code, not what they fetch when they run. For example, setup-python sets up
+# a Python release that matches the minor version a workflow names, such as 3.13,
+# and pypa/gh-action-pypi-publish fetches its container image by a tag named after
+# its commit rather than by a digest. Dependabot proposes new versions as pull
+# requests.
 version: 2
 updates:
   - package-ecosystem: github-actions
