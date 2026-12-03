@@ -21,9 +21,17 @@ def failure(fake: "FakeLexq | str", **options: Any) -> lexq.LexqError:
     return result.error
 
 
-# The most bytes the client reads from one connection: the largest body it reads, 1 MiB more, and
-# the one byte that tells it the connection carried more.
-MOST_READ = _contract.MAX_RESPONSE_BYTES + 2**20 + 1
+def padded(size: int) -> bytes:
+    """A decision body of exactly size bytes."""
+    head = b'{"result":"SUCCESS","data":{"traceId":"t","executedAt":"now","totalProcessingTimeMs":1,"pad":"'
+    tail = b'"}}'
+    return head + b"x" * (size - len(head) - len(tail)) + tail
+
+
+def in_chunks(body: bytes, size: int) -> bytes:
+    """The body framed as chunks of size bytes, with the last chunk and no trailer."""
+    framed = [b"%x\r\n%s\r\n" % (len(body[start : start + size]), body[start : start + size]) for start in range(0, len(body), size)]
+    return b"".join(framed) + b"0\r\n\r\n"
 
 
 def failure_and_bytes_read(base_url: str) -> tuple[lexq.LexqError, int]:
@@ -94,8 +102,8 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(result.source, "lexq")
         self.assertEqual(str(result.input_facts["amount"]), amount)
         cases = [
-            (answer(deepest + 1, "1"), f"LexQ answered 200 with a body that nests more than {deepest} levels deep"),
-            (answer(deepest, amount + "5"), f"LexQ answered 200 with a body that holds a number longer than {longest} characters"),
+            (answer(deepest + 1, "1"), f"LexQ answered 200 with a body nested deeper than {deepest} levels"),
+            (answer(deepest, amount + "5"), f"LexQ answered 200 with a number longer than {longest} characters"),
         ]
         for responder, message in cases:
             with self.subTest(message=message), FakeLexq(responder) as fake:
@@ -188,11 +196,6 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(result.source, "lexq")
 
     def test_a_body_as_large_as_the_limit_is_read_and_a_larger_one_is_a_failure_that_keeps_its_status(self) -> None:
-        def padded(size: int) -> bytes:
-            head = b'{"result":"SUCCESS","data":{"traceId":"t","executedAt":"now","totalProcessingTimeMs":1,"pad":"'
-            tail = b'"}}'
-            return head + b"x" * (size - len(head) - len(tail)) + tail
-
         largest = padded(_contract.MAX_RESPONSE_BYTES)
         with FakeLexq(raw(200, largest)) as fake:
             result = client_for(fake).execute("g", {}, fallback=lambda e: e)
@@ -210,58 +213,59 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual((caught.reason, caught.status), ("response", 200))
         self.assertEqual(str(caught), "LexQ answered 200 with a body larger than 16777216 bytes")
 
-    def test_a_chunk_whose_size_line_says_minus_one_cannot_carry_more_than_the_limit(self) -> None:
-        # Some versions of http.client read such a chunk until the connection closes, and the
-        # client stops once the connection has carried 1 MiB more than the limit. Later ones
-        # refuse the size line.
-        def endless(conn: Any) -> None:
-            conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-1\r\n")
-            block = b"x" * (1 << 20)
-            for _ in range(128):
-                conn.sendall(block)
+    def test_a_body_as_large_as_the_limit_is_read_however_it_is_framed(self) -> None:
+        # In 64-byte chunks, the framing adds about 1.5 MiB to the body. Only the body counts.
+        def chunked(conn: Any) -> None:
+            conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + in_chunks(padded(_contract.MAX_RESPONSE_BYTES), 64))
 
-        caught, read = failure_and_bytes_read(raw_server(endless))
-        self.assertIn(
-            (caught.reason, caught.status, str(caught)),
-            [
-                ("response", 200, "LexQ answered 200 with a body larger than 16777216 bytes"),
-                ("connection", None, "Could not reach LexQ: http.client.IncompleteRead"),
-            ],
-        )
-        self.assertLessEqual(read, MOST_READ)
+        result = client_for(raw_server(chunked), retries=False).execute("g", {}, fallback=lambda e: e)
+        self.assertEqual((result.source, result.trace_id), ("lexq", "t"))
 
-    def test_a_chunk_whose_size_line_is_below_minus_one_is_a_broken_connection(self) -> None:
-        # Some versions of http.client read such a chunk with a read of that size, which raises
-        # the error named here. Later ones refuse the size line.
-        for size, name in [(b"-2", "ValueError"), (b"-" + b"f" * 40, "OverflowError")]:
+    def test_a_chunk_size_that_is_not_only_hexadecimal_digits_is_a_broken_connection(self) -> None:
+        # http.client reads -1 as a size, and Python 3.11.18 and 3.13.12 then read the chunk until
+        # the connection closes. The client stops at the size line instead.
+        sizes = [b"-1", b"-2", b"-" + b"f" * 40, b"+1", b"1_0", b"0x10", b" 1", b"", b"g", b"1" * 17]
+        for size in sizes:
 
-            def negative(conn: Any, size: bytes = size) -> None:
-                conn.sendall(b"HTTP/1.1 503 Service Unavailable\r\nTransfer-Encoding: chunked\r\n\r\n" + size + b"\r\n")
+            def endless(conn: Any, size: bytes = size) -> None:
+                conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + size + b"\r\n")
+                block = b"x" * (1 << 20)
+                for _ in range(32):
+                    conn.sendall(block)
 
             with self.subTest(size=size):
-                caught = failure(raw_server(negative), retries=False)
-                self.assertEqual(caught.reason, "connection")
-                self.assertIn(str(caught), [f"Could not reach LexQ: {name}", "Could not reach LexQ: http.client.IncompleteRead"])
-
-    def test_an_endless_run_of_interim_answers_stops_once_the_connection_carried_too_much(self) -> None:
-        # Each answer carries about 6 MB of headers, so the client's limit stops the run within a
-        # few answers, before http.client in Python 3.11.18 refuses a run of a hundred 100 Continue
-        # answers.
-        pad = b"".join(b"X-Pad-%d: %s\r\n" % (i, b"x" * 60_000) for i in range(99))
-        for status_line in (b"100 Continue", b"103 Early Hints"):
-
-            def endless(conn: Any, status_line: bytes = status_line) -> None:
-                answer = b"HTTP/1.1 " + status_line + b"\r\n" + pad + b"\r\n"
-                for _ in range(10):
-                    conn.sendall(answer)
-
-            with self.subTest(status_line=status_line):
                 caught, read = failure_and_bytes_read(raw_server(endless))
                 self.assertEqual((caught.reason, caught.status), ("connection", None))
-                self.assertEqual(str(caught), "Could not reach LexQ: http.client.HTTPException")
-                # The client's limit stopped the run, not anything before it.
-                self.assertGreater(read, _contract.MAX_RESPONSE_BYTES)
-                self.assertLessEqual(read, MOST_READ)
+                self.assertEqual(str(caught), "Could not reach LexQ: http.client.IncompleteRead")
+                self.assertLess(read, 1 << 20)
+
+    def test_chunk_sizes_in_either_case_and_with_extensions_are_read(self) -> None:
+        body = padded(300)
+
+        def chunked(conn: Any) -> None:
+            framed = b"a\r\n%s\r\nA;name=value\r\n%s\r\n00000000000000000100 \t;x\r\n%s\r\n" % (body[:10], body[10:20], body[20:276])
+            rest = body[276:]
+            conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + framed + b"%x\r\n%s\r\n0\r\n\r\n" % (len(rest), rest))
+
+        result = client_for(raw_server(chunked), retries=False).execute("g", {}, fallback=lambda e: e)
+        self.assertEqual((result.source, result.trace_id), ("lexq", "t"))
+
+    def test_interim_answers_are_skipped_however_much_they_carry(self) -> None:
+        # Four answers of about 6 MB of headers each, more than 23 MB together.
+        pad = b"".join(b"X-Pad-%d: %s\r\n" % (i, b"x" * 60_000) for i in range(99))
+        self.assertGreater(4 * len(pad), _contract.MAX_RESPONSE_BYTES + 2**20)
+        body = b'{"result":"SUCCESS","data":{"traceId":"t","executedAt":"now","totalProcessingTimeMs":1}}'
+        final = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
+        for status_line in (b"100 Continue", b"103 Early Hints"):
+
+            def answers(conn: Any, status_line: bytes = status_line) -> None:
+                for _ in range(4):
+                    conn.sendall(b"HTTP/1.1 " + status_line + b"\r\n" + pad + b"\r\n")
+                conn.sendall(final)
+
+            with self.subTest(status_line=status_line):
+                result = client_for(raw_server(answers), retries=False).execute("g", {}, fallback=lambda e: e)
+                self.assertEqual((result.source, result.trace_id), ("lexq", "t"))
 
     def test_interim_answers_before_the_final_one_are_skipped(self) -> None:
         body = b'{"result":"SUCCESS","data":{"traceId":"t","executedAt":"now","totalProcessingTimeMs":1}}'
@@ -298,6 +302,8 @@ class ReadingTest(unittest.TestCase):
 
         with mock.patch.object(http.client.HTTPResponse, "begin", begin):
             response = _http._Response.__new__(_http._Response)
+            # What close() reads when the response goes away, which __init__ would have set.
+            response.fp = None  # type: ignore[assignment]
             response.begin(support_continue=False)
         self.assertEqual(response.status, 200)
         self.assertEqual(given, [{"support_continue": False}] * 3)

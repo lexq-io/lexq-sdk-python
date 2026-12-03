@@ -125,6 +125,8 @@ class LexqClient:
             # create_default_context() writes the secrets of every TLS session to the file that
             # SSLKEYLOGFILE names, and with them a packet capture shows x-api-key and the facts.
             self._context.keylog_filename = None  # type: ignore[assignment]
+        # The connections kept between calls, which every thread that calls this client shares.
+        self._pool = _http.Pool()
         # What the client waits with, draws its waits from, and reads a Retry-After date against.
         self._sleep: Callable[[float], None] = time.sleep
         self._uniform: _retry.Uniform = random.uniform
@@ -237,7 +239,7 @@ class LexqClient:
             retry_after: str | None = None
             try:
                 answer = _http.send(
-                    self._target, self._context, path, headers, body, started + attempt_limit,
+                    self._target, self._context, self._pool, path, headers, body, started + attempt_limit,
                     _contract.MAX_RESPONSE_BYTES,
                 )
             except _http.TimedOut:
@@ -296,7 +298,7 @@ def _read(answer: _http.Answer) -> DecisionResult | _Answered:
     try:
         value = _json.read(answer.body)
     except _json.RefusedShapeError as refused:
-        problem = _REDIRECT if redirect else f" with a body that {refused.what}"
+        problem = _REDIRECT if redirect else f" with {refused.what}"
         return _Answered(status, None, None, _said(status, None, problem, None))
     except _json.UnreadableJsonError:
         # A load balancer's error page or a wrong host's 404 is HTML.

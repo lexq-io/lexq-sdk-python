@@ -19,11 +19,11 @@ NOT_JSON = r"^The body is not JSON at line \d+, column \d+\.$"
 
 # The deepest body read, and the message for one nested deeper.
 DEEPEST = _contract.MAX_RESPONSE_NESTING_DEPTH
-TOO_DEEP = f"The body nests more than {DEEPEST} levels deep."
+TOO_DEEP = f"Refused a body nested deeper than {DEEPEST} levels."
 
 # The longest number read, and the message for a longer one.
 LONGEST = _contract.MAX_RESPONSE_NUMBER_LENGTH
-TOO_LONG = f"The body holds a number longer than {LONGEST} characters."
+TOO_LONG = f"Refused a number longer than {LONGEST} characters."
 
 # The message for a number that the C implementation of decimal cannot hold.
 OUT_OF_RANGE = "The body holds a number out of range."
@@ -281,7 +281,7 @@ class ReadTest(unittest.TestCase):
                 message = self.refusal(("[" * 200 + "]" * 200).encode("utf-8"))
             finally:
                 sys.setrecursionlimit(previous)
-        self.assertEqual(message, "The body nests deeper than json.loads can read in this thread.")
+        self.assertEqual(message, "Refused a body that nests deeper than json.loads can read in this thread.")
 
     def test_never_quotes_the_body(self) -> None:
         message = self.refusal(b'{"secret": tru}')
