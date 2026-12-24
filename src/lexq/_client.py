@@ -228,6 +228,9 @@ class LexqClient:
         ends_at = time.monotonic() + limit
         # Whether the call has already resent an attempt that LexQ may have run.
         used_the_one_retry = False
+        # Whether the call has lost an open connection. The kept ones may be lost too, and the call
+        # has no second retry for that, so each later attempt opens a new connection.
+        fresh = False
         while True:
             started = time.monotonic()
             left = ends_at - started
@@ -240,9 +243,10 @@ class LexqClient:
             try:
                 answer = _http.send(
                     self._target, self._context, self._pool, path, headers, body, started + attempt_limit,
-                    _contract.MAX_RESPONSE_BYTES,
+                    _contract.MAX_RESPONSE_BYTES, fresh,
                 )
-            except _http.TimedOut:
+            except _http.TimedOut as late:
+                fresh = fresh or late.connected
                 attempts.append(Attempt("timeout", None, None, time.monotonic() - started))
                 if attempt_limit == left:
                     return _deadline_error(limit, attempts, key)
@@ -251,6 +255,7 @@ class LexqClient:
                     reason="timeout", attempts=tuple(attempts), idempotency_key=key,
                 )
             except _http.ConnectionFailed as broken:
+                fresh = fresh or broken.connected
                 attempts.append(Attempt("connection", None, None, time.monotonic() - started))
                 failure = LexqError(
                     f"Could not reach LexQ: {broken.name}",

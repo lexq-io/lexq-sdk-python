@@ -82,7 +82,7 @@ class UnreadableJsonError(ValueError):
 class RefusedShapeError(UnreadableJsonError):
     """A JSON response body that the client does not read because of its shape. what names what
     it refused as the client's error message does after "with", such as "a body nested deeper
-    than 512 levels", and the message is "Refused", what, and a period."""
+    than 64 levels", and the message is "Refused", what, and a period."""
 
     def __init__(self, what: str) -> None:
         super().__init__(f"Refused {what}.")

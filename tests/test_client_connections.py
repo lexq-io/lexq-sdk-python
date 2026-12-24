@@ -5,6 +5,7 @@ import threading
 import time
 import unittest
 import warnings
+from collections.abc import Callable
 from typing import Any
 from unittest import mock
 
@@ -31,6 +32,38 @@ def then(responder: Responder, after: Any) -> Responder:
     def respond(handler: Any) -> None:
         responder(handler)
         after(handler)
+
+    return respond
+
+
+def at_once(client: lexq.LexqClient, count: int) -> list[Any]:
+    """The results of so many calls made at the same time."""
+    results: list[Any] = []
+    calls = [threading.Thread(target=lambda: results.append(call(client))) for _ in range(count)]
+    for thread in calls:
+        thread.start()
+    for thread in calls:
+        thread.join()
+    return results
+
+
+def loses(count: int, answered: int, lose: Callable[[], Responder] = hang) -> Responder:
+    """Takes the first count requests together, each on its own connection, answers as many as
+    answered says, and handles the rest with lose. A later request on any of those connections
+    gets no answer, as after a network device drops a connection without closing it."""
+    together = threading.Barrier(count)
+
+    def respond(handler: Any) -> None:
+        # One handler serves one connection, so a mark on it marks the connection.
+        if getattr(handler, "lost", False):
+            hang()(handler)
+            return
+        if len(handler.fake.received) <= count:
+            handler.lost = True
+            if together.wait(timeout=5) >= answered:
+                lose()(handler)
+                return
+        decision()(handler)
 
     return respond
 
@@ -84,6 +117,18 @@ class ConnectionsTest(unittest.TestCase):
             client = client_for(fake)
             self.assertEqual(call(client, retries=False).source, "lexq")
             time.sleep(0.3)
+            self.assertEqual(call(client, retries=False).source, "lexq")
+            self.assertEqual(fake.connections, 2)
+
+    def test_a_connection_that_carried_the_start_of_another_answer_with_its_own_is_not_kept(self) -> None:
+        def both(handler: Any) -> None:
+            start = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(BODY)
+            handler.wfile.write(start + BODY + start[:17])
+
+        with FakeLexq(both, decision(), keep_alive=True) as fake:
+            client = client_for(fake)
+            self.assertEqual(call(client, retries=False).source, "lexq")
+            self.assertEqual(kept(client), [])
             self.assertEqual(call(client, retries=False).source, "lexq")
             self.assertEqual(fake.connections, 2)
 
@@ -153,32 +198,48 @@ class ConnectionsTest(unittest.TestCase):
             self.assertEqual((fake.connections, len(fake.received)), (2, 3))
 
     def test_after_a_kept_connection_fails_the_retry_goes_out_on_a_new_connection(self) -> None:
-        # Two kept connections stop answering at once, as when a network device in between drops
-        # them without closing them. The retry does not take the other one.
-        together = threading.Barrier(2)
-        first = [True]
-
-        def respond(handler: Any) -> None:
-            # One handler serves one connection, so a mark on it marks the connection.
-            if getattr(handler, "dropped", False):
-                hang()(handler)
-                return
-            if first[0]:
-                handler.dropped = True
-                together.wait(timeout=5)
-            decision()(handler)
-
-        with FakeLexq(respond, keep_alive=True) as fake:
+        # Both kept connections are lost, and the retry does not take the other one.
+        with FakeLexq(loses(2, answered=2), keep_alive=True) as fake:
             client = client_for(fake, attempt_timeout=0.3)
-            calls = [threading.Thread(target=call, args=(client,)) for _ in range(2)]
-            for thread in calls:
-                thread.start()
-            for thread in calls:
-                thread.join()
+            at_once(client, 2)
             self.assertEqual(len(kept(client)), 2)
-            first[0] = False
             self.assertEqual(call(client).source, "lexq")
             self.assertEqual(fake.connections, 3)
+
+    def test_after_a_kept_connection_fails_no_other_call_takes_one_unused_since_before(self) -> None:
+        with FakeLexq(loses(2, answered=2), keep_alive=True) as fake:
+            client = client_for(fake)
+            at_once(client, 2)
+            self.assertEqual(call(client, retries=False, deadline=0.3).error.reason, "deadline")
+            self.assertEqual(call(client, retries=False).source, "lexq")
+
+    def test_after_a_new_connection_fails_the_retry_takes_none_that_answered_before(self) -> None:
+        # Four calls open a connection each, and only two get their answers before all four are
+        # lost. The retries of the other two do not take the connections that came back.
+        for lose in (hang, drop):
+            with self.subTest(lose.__name__), FakeLexq(loses(4, answered=2, lose=lose), keep_alive=True) as fake:
+                client = client_for(fake, attempt_timeout=0.3)
+                self.assertEqual([result.source for result in at_once(client, 4)], ["lexq"] * 4)
+                self.assertEqual(len(fake.received), 6)
+
+    def test_after_an_attempt_that_opened_no_connection_the_retry_takes_a_kept_one(self) -> None:
+        connect = _http._connect
+        for failure in (_http.ConnectionFailed("ConnectionRefusedError"), _http.TimedOut()):
+
+            def fail(*arguments: Any) -> Any:
+                opening.side_effect = connect
+                # Meanwhile another call opens a connection and gives it back.
+                self.assertEqual(call(client).source, "lexq")
+                raise failure
+
+            with (
+                self.subTest(type(failure).__name__),
+                FakeLexq(decision(), keep_alive=True) as fake,
+                mock.patch.object(_http, "_connect", side_effect=fail) as opening,
+            ):
+                client = client_for(fake)
+                self.assertEqual(call(client).source, "lexq")
+                self.assertEqual((fake.connections, len(fake.received)), (1, 2))
 
     def test_a_connection_that_came_back_during_a_failed_attempt_stays(self) -> None:
         # It carried an answer after the failed connection was taken, so it was alive then.

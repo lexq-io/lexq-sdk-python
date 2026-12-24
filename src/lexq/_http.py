@@ -21,11 +21,18 @@ from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 
 
-class TimedOut(Exception):
+class Unanswered(Exception):
+    """The attempt ended without a whole answer. connected says whether it had an open connection by
+    then."""
+
+    connected = False
+
+
+class TimedOut(Unanswered):
     """The attempt's deadline passed before the answer was whole."""
 
 
-class ConnectionFailed(Exception):
+class ConnectionFailed(Unanswered):
     """The attempt could not connect, the connection broke before the answer was whole, or what
     came back was not an answer the client can read. name says what kind of failure it was and
     quotes nothing that came over the network: the class of the error behind it, such as
@@ -229,20 +236,19 @@ if hasattr(os, "register_at_fork"):
 
 def _usable(sock: socket.socket) -> bool:
     """Whether a kept connection can carry another request: since its last answer, LexQ has
-    neither closed it nor sent anything on it. A read that does not wait tells which."""
+    neither closed it nor sent anything on it, not even a part of a TLS record. A read that does
+    not wait tells which."""
     try:
         sock.setblocking(False)
         try:
-            if isinstance(sock, ssl.SSLSocket):
-                # A TLS record that carries no data, such as a session ticket, is taken in here,
-                # and the read then finds nothing to return.
-                sock.recv(1)
-            else:
-                sock.recv(1, socket.MSG_PEEK)
+            # The bytes under TLS, not what TLS makes of them: a TLS read would take in a part
+            # of a record and report nothing.
+            socket.socket.recv(sock, 1, socket.MSG_PEEK)
+        except BlockingIOError:
+            # Nothing came, but the last TLS record can hold more than the answer.
+            return not (isinstance(sock, ssl.SSLSocket) and sock.pending())
         finally:
             sock.setblocking(True)
-    except (BlockingIOError, ssl.SSLWantReadError):
-        return True
     except OSError:
         return False
     # The read returned the end of the connection, or bytes that no request asked for.
@@ -270,20 +276,21 @@ def send(
     body: bytes,
     deadline: float,
     limit: int,
+    fresh: bool,
 ) -> Answer:
     """POSTs the body and returns the answer, reading at most limit bytes of its body.
 
-    The request goes on a connection from the pool when one is open, and on a new one otherwise.
-    The connection goes back to the pool when the whole request went out, the answer was read to
-    the end that its framing sets, it does not close the connection, and no Keep-Alive header
-    gives a timeout of 0. The deadline is a time.monotonic() value. Interim answers before the
-    final one, 100 and 102 to 199, are skipped. Raises TimedOut when the deadline passes first,
-    and ConnectionFailed when the host cannot be resolved or reached, TLS fails, the connection
-    breaks, it carries something that is not HTTP, or the answer is a 101, which switches
-    protocols.
+    The request goes on a connection from the pool when one is open and fresh is False, and on a
+    new one otherwise. The connection goes back to the pool when the whole request went out, the
+    answer was read to the end that its framing sets, no read took in more than that, it does not
+    close the connection, and no Keep-Alive header gives a timeout of 0. The deadline is a
+    time.monotonic() value. Interim answers before the final one, 100 and 102 to 199, are skipped.
+    Raises TimedOut when the deadline passes first, and ConnectionFailed when the host cannot be
+    resolved or reached, TLS fails, the connection breaks, it carries something that is not HTTP,
+    or the answer is a 101, which switches protocols.
     """
     taken = time.monotonic()
-    kept = pool.take()
+    kept = None if fresh else pool.take()
     sock = kept if kept is not None else _connect(target, context, deadline)
     keep_for = 0.0
     answered = False
@@ -298,7 +305,8 @@ def send(
         # prints each request, x-api-key and body included.
         connection.set_debuglevel(0)
         connection.response_class = _Response
-        connection.sock = _DeadlineSocket(sock, deadline)
+        wire = _DeadlineSocket(sock, deadline)
+        connection.sock = wire
         try:
             response, whole = _request(connection, target.prefix + path, headers, body)
             if response.status == 101:
@@ -319,7 +327,7 @@ def send(
             # http.client closes the answer once it has read the end that Content-Length or the
             # last chunk sets. An answer without either ends when the connection closes, and
             # will_close says so.
-            if whole and data is not None and response.isclosed() and not response.will_close:
+            if whole and data is not None and response.isclosed() and not response.will_close and not wire.excess:
                 keep_for = _keep_for(response.headers.get_all("Keep-Alive") or [])
             answered = True
             return Answer(response.status, answer_headers, data)
@@ -333,6 +341,9 @@ def send(
             # A malformed answer can make http.client raise ValueError or OverflowError, as a
             # negative chunk size did before _Response read chunk sizes itself.
             raise ConnectionFailed(_name(error)) from None
+    except Unanswered as unanswered:
+        unanswered.connected = True
+        raise
     finally:
         if keep_for > 0:
             pool.give(sock, keep_for)
@@ -341,8 +352,8 @@ def send(
         if kept is not None and not answered:
             # A kept connection that fails, as one does after LexQ or a network device in between
             # dropped it without closing it, says that the connections unused for longer may be as
-            # dead. The next attempt opens a new connection, after a new lookup of the host,
-            # unless another came back since.
+            # dead. The next call opens a new connection, after a new lookup of the host, unless
+            # another came back since.
             pool.clear(before=taken)
 
 
@@ -512,6 +523,9 @@ class _DeadlineSocket:
     """The connected socket as http.client sees it during one attempt: each send and each read
     gets the time left before the attempt's deadline."""
 
+    # Whether a read for the answer took in something behind it.
+    excess = False
+
     def __init__(self, sock: socket.socket, deadline: float) -> None:
         self._sock = sock
         self._deadline = deadline
@@ -526,7 +540,7 @@ class _DeadlineSocket:
     def makefile(self, mode: str, *args: Any, **kwargs: Any) -> io.BufferedReader:
         if mode != "rb":
             raise ValueError(f"unsupported mode {mode!r}")
-        return io.BufferedReader(_DeadlineReader(self._sock, self._deadline))
+        return _AnswerFile(_DeadlineReader(self._sock, self._deadline), self)
 
     def close(self) -> None:
         # http.client closes its socket as soon as it sees an answer that ends the connection,
@@ -536,6 +550,9 @@ class _DeadlineSocket:
 
 
 class _DeadlineReader(io.RawIOBase):
+    # Set to read nothing more from the socket.
+    ended = False
+
     def __init__(self, sock: socket.socket, deadline: float) -> None:
         self._sock = sock
         self._deadline = deadline
@@ -544,5 +561,24 @@ class _DeadlineReader(io.RawIOBase):
         return True
 
     def readinto(self, buffer: Any) -> int:
+        if self.ended:
+            return 0
         self._sock.settimeout(_left(self._deadline))
         return self._sock.recv_into(buffer)
+
+
+class _AnswerFile(io.BufferedReader):
+    """The file that http.client reads an answer from, and closes at the end of the answer. It reads
+    ahead, so what came in behind the answer can be in its buffer, where _usable() cannot see it."""
+
+    def __init__(self, source: _DeadlineReader, wire: _DeadlineSocket) -> None:
+        super().__init__(source)
+        self._source = source
+        self._wire = wire
+
+    def close(self) -> None:
+        if not self.closed:
+            # peek() reads from the source when the buffer is empty.
+            self._source.ended = True
+            self._wire.excess = bool(self.peek(1))
+        super().close()

@@ -4,11 +4,15 @@ The openssl command makes the authority and the certificate each time the tests 
 is kept in the repository.
 """
 
+import itertools
 import os
+import socket
 import ssl
 import subprocess
 import tempfile
+import threading
 import unittest
+from collections.abc import Callable
 from typing import Any
 
 from fake_lexq import FakeLexq, client_for, decision
@@ -75,6 +79,65 @@ def make_certificates(directory: str) -> tuple[str, str, str]:
     return path("authority.pem"), path("server.pem"), path("server.key")
 
 
+class Records:
+    """The server's end of one TLS connection, which hands over the bytes of each TLS record instead
+    of sending them."""
+
+    def __init__(self, conn: socket.socket, context: ssl.SSLContext) -> None:
+        self.conn = conn
+        self.incoming, self.outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        self.tls = context.wrap_bio(self.incoming, self.outgoing, server_side=True)
+
+    def wait_for(self, step: Any) -> Any:
+        """What step returns once the client has sent the records it needs."""
+        while True:
+            try:
+                return step()
+            except ssl.SSLWantReadError:
+                self.conn.sendall(self.outgoing.read())
+                received = self.conn.recv(65536)
+                if not received:
+                    raise EOFError from None
+                self.incoming.write(received)
+
+    def request(self) -> None:
+        """Waits for a whole request, whose body is {"facts":{}}."""
+        text = b""
+        while not text.endswith(b'\r\n\r\n{"facts":{}}'):
+            text += self.wait_for(lambda: self.tls.read(65536))
+
+    def record(self, text: bytes) -> bytes:
+        self.tls.write(text)
+        return self.outgoing.read()
+
+
+def answer(trace_id: str, pad: str = "") -> bytes:
+    body = '{"result":"SUCCESS","data":{"traceId":"%s","executedAt":"now","totalProcessingTimeMs":1,"pad":"%s"}}' % (trace_id, pad)
+    return f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n{body}".encode()
+
+
+def half_a_record(records: Records, trace_id: str) -> tuple[bytes, bytes]:
+    """The answer with the first half of the TLS record of one that nobody asked for, and the rest
+    of that record."""
+    first, second = records.record(answer(trace_id)), records.record(answer("unasked"))
+    return first + second[: len(second) // 2], second[len(second) // 2 :]
+
+
+def one_record(records: Records, trace_id: str) -> tuple[bytes, bytes]:
+    """The answer and one that nobody asked for in one TLS record. Before Python 3.14, the client
+    reads 8,192 bytes at once, so it reads this answer and leaves the rest of the record in TLS."""
+    asked = answer(trace_id, "x" * (8000 + 8192 - len(answer(trace_id, "x" * 8000))))
+    assert len(asked) == 8192
+    return records.record(asked + answer("unasked")), b""
+
+
+def start_with_the_answer(records: Records, trace_id: str) -> tuple[bytes, bytes]:
+    """The answer and the start of one that nobody asked for in one TLS record, and the record with
+    the rest of that one."""
+    unasked = answer("unasked")
+    return records.record(answer(trace_id) + unasked[:17]), records.record(unasked[17:])
+
+
 def call(client: lexq.LexqClient) -> Any:
     return client.execute("g", {}, fallback=lambda e: e)
 
@@ -109,6 +172,35 @@ class HttpsTest(unittest.TestCase):
                 self.assertEqual((result.source, result.trace_id), ("lexq", "trace-1"))
             self.assertEqual((fake.connections, len(fake.received)), (1, 3))
             self.assertEqual(fake.received[0].headers["x-api-key"], "test-key-1")
+
+    def test_a_part_of_an_answer_nobody_asked_for_reaches_no_call(self) -> None:
+        def serve(listener: socket.socket, both: Callable[[Records, str], tuple[bytes, bytes]]) -> None:
+            numbers = itertools.count(1)
+            while True:
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    return
+                with conn:
+                    try:
+                        records = Records(conn, self.server)
+                        records.wait_for(records.tls.do_handshake)
+                        rest = b""
+                        while True:
+                            records.request()
+                            now, later = both(records, f"asked-{next(numbers)}")
+                            conn.sendall(rest + now)
+                            rest = later
+                    except (EOFError, OSError):
+                        pass
+
+        for both in (half_a_record, one_record, start_with_the_answer):
+            with self.subTest(both.__name__), socket.create_server(("127.0.0.1", 0)) as listener:
+                threading.Thread(target=serve, args=(listener, both), daemon=True).start()
+                client = self.trusting(f"https://localhost:{listener.getsockname()[1]}", retries=False)
+                results = [call(client) for _ in range(3)]
+                self.assertEqual([result.source for result in results], ["lexq"] * 3)
+                self.assertEqual([result.trace_id for result in results], ["asked-1", "asked-2", "asked-3"])
 
     def test_a_certificate_that_no_trusted_authority_signed_is_a_failed_connection(self) -> None:
         with FakeLexq(decision(), tls=self.server) as fake:
