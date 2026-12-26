@@ -52,7 +52,7 @@ MAX_RESPONSE_BYTES: Final[int] = 16777216
 
 # How many levels of objects and lists a response body may nest, counting the body's
 # outermost braces. A deeper body is a failure that keeps its status.
-MAX_RESPONSE_NESTING_DEPTH: Final[int] = 512
+MAX_RESPONSE_NESTING_DEPTH: Final[int] = 64
 
 # The longest number a response body may hold, in characters as the body writes it, its
 # sign, decimal point, and exponent included. A body with a longer number is a failure
@@ -72,4 +72,4 @@ MAX_ERROR_CODE_LENGTH: Final[int] = 32
 MAX_TRACE_ID_LENGTH: Final[int] = 64
 
 # The version in pyproject.toml, which the client sends in its User-Agent.
-PACKAGE_VERSION: Final[str] = "0.1.0"
+PACKAGE_VERSION: Final[str] = "0.1.1"

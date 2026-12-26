@@ -183,8 +183,8 @@ class ReadTest(unittest.TestCase):
             self.assertEqual(self.refusal(b"1e1000000000000000000"), OUT_OF_RANGE)
             self.assertFalse(context.flags[decimal.InvalidOperation])
 
-    def test_reads_512_levels_and_refuses_one_more_before_parsing(self) -> None:
-        self.assertEqual(DEEPEST, 512)
+    def test_reads_64_levels_and_refuses_one_more_before_parsing(self) -> None:
+        self.assertEqual(DEEPEST, 64)
         for opening, closing in (("[", "]"), ('{"a":', "}")):
             with self.subTest(opening=opening):
                 deepest = opening * DEEPEST + "null" + closing * DEEPEST
@@ -194,7 +194,7 @@ class ReadTest(unittest.TestCase):
                 with mock.patch("json.loads") as loads, self.assertRaises(_json.RefusedShapeError):
                     _json.read(too_deep.encode("utf-8"))
                 loads.assert_not_called()
-        # 512 levels with more than 512 opening brackets, so read follows every bracket.
+        # 64 levels with more than 64 opening brackets, so read follows every bracket.
         wide = "[" * DEEPEST + "null" + "]" * (DEEPEST - 1) + ",[]]"
         self.assertEqual(json.dumps(read(wide), separators=(",", ":")), wide)
         # Brackets in a string do not count, even after an escaped quote, and a string with no
@@ -278,7 +278,7 @@ class ReadTest(unittest.TestCase):
         ):
             sys.setrecursionlimit(depth + 100)
             try:
-                message = self.refusal(("[" * 200 + "]" * 200).encode("utf-8"))
+                message = self.refusal(("[" * DEEPEST + "]" * DEEPEST).encode("utf-8"))
             finally:
                 sys.setrecursionlimit(previous)
         self.assertEqual(message, "Refused a body that nests deeper than json.loads can read in this thread.")

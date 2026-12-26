@@ -34,10 +34,10 @@ returns the decision. This package makes that call, with four safeguards:
 - Every call requires a fallback, which returns the value your service uses when the call
   fails.
 
-[spec/SPEC.md](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.0/spec/SPEC.md) spells
+[spec/SPEC.md](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.1/spec/SPEC.md) spells
 out each safeguard and how the package reads LexQ's responses. It is an unchanged copy of
 one version of the LexQ SDK specification.
-[CONTRACT.md](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.0/CONTRACT.md) says which
+[CONTRACT.md](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.1/CONTRACT.md) says which
 version that is, where the package does not yet do
 what that version says, and how the specification maps onto Python.
 
@@ -50,7 +50,7 @@ desktop app, or any other app that runs on its users' own machines, and out of a
 app built with Python 3.11 or 3.12, for the same reason. The client can start there,
 because it cannot always tell such an app from a server. The item "Where the client
 starts" in
-[CONTRACT.md](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.0/CONTRACT.md#not-followed-yet)
+[CONTRACT.md](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.1/CONTRACT.md#not-followed-yet)
 says more.
 
 ```python
@@ -68,6 +68,7 @@ result = client.execute(
     {"paymentAmount": amount, "customerTier": "VIP"},
     # A/B routing reads trafficKey from the contexts. In the facts it is ignored.
     # Make it a surrogate key or a keyed hash, never an email address or a phone number.
+    # Send it as a string: as JSON numbers, 109 and 109.0 can get different versions.
     contexts={"trafficKey": customer_key},
     idempotency_key=f"checkout-{order_id}",
     # What your service does when the call fails: here, charge the full amount.
@@ -117,7 +118,7 @@ is an `int`. Compare two numbers with `==`, which compares by value:
 `Decimal('20') == Decimal('20.0')` is `True`. To send an exact amount, pass a `Decimal`. A
 `float` goes out as `repr()` writes it, so `0.1` goes out as `0.1` and `0.0000001` as
 `1e-07`.
-[CONTRACT.md](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.0/CONTRACT.md#language-mapping)
+[CONTRACT.md](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.1/CONTRACT.md#language-mapping)
 gives the text for every number type
 and lists the values the client refuses to send. A string such as `"150000"` stays a
 string, and when an enabled rule reads a fact registered as NUMBER, LexQ can answer it
@@ -216,13 +217,13 @@ push it, and merge every pull request myself. Dependabot pushes its own branches
 propose new versions of the CI actions and of the packages pinned under `requirements/`,
 and I read those changes before I merge them.
 The rules for changing the package are in
-[CONTRIBUTING.md](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.0/CONTRIBUTING.md).
+[CONTRIBUTING.md](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.1/CONTRIBUTING.md).
 
 ## Security
 
 Report a vulnerability privately, as described in
-[SECURITY.md](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.0/SECURITY.md).
+[SECURITY.md](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.1/SECURITY.md).
 
 ## License
 
-[Apache-2.0](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.0/LICENSE)
+[Apache-2.0](https://github.com/lexq-io/lexq-sdk-python/blob/v0.1.1/LICENSE)
